@@ -1,0 +1,355 @@
+---
+title: "Azure Key Vault"
+description: "Manage secrets, cryptographic keys, and certificates using the Azure Key Vault SDK for Python."
+---
+
+Azure Key Vault helps you safeguard cryptographic keys, secrets, and certificates used by cloud applications and services. The Python SDK provides three separate client libraries, each focused on a distinct resource type.
+
+<CardGroup cols={3}>
+  <Card title="azure-keyvault-secrets" icon="key">
+    Store and retrieve tokens, passwords, API keys, and other sensitive strings.
+  </Card>
+  <Card title="azure-keyvault-keys" icon="lock">
+    Create and manage RSA and elliptic curve keys; perform cryptographic operations.
+  </Card>
+  <Card title="azure-keyvault-certificates" icon="certificate">
+    Create, manage, and deploy public and private SSL/TLS certificates.
+  </Card>
+</CardGroup>
+
+## Installation
+
+```bash
+pip install azure-keyvault-secrets azure-keyvault-keys azure-keyvault-certificates azure-identity
+```
+
+## Vault URL format
+
+All Key Vault clients require the vault URL as their first argument. The URL follows the pattern:
+
+```
+https://<vault-name>.vault.azure.net/
+```
+
+You can retrieve the URL from the Azure portal or the CLI:
+
+```bash
+az keyvault show --name <vault-name> --query properties.vaultUri
+```
+
+---
+
+## Secrets
+
+`SecretClient` manages secrets—arbitrary strings such as connection strings, passwords, and API keys.
+
+### Creating a SecretClient
+
+```python
+import os
+from azure.identity import DefaultAzureCredential
+from azure.keyvault.secrets import SecretClient
+
+VAULT_URL = os.environ["VAULT_URL"]
+credential = DefaultAzureCredential()
+client = SecretClient(vault_url=VAULT_URL, credential=credential)
+```
+
+### Setting a secret
+
+`set_secret` creates a new secret, or a new version of an existing secret if the name is already in use.
+
+```python
+from azure.identity import DefaultAzureCredential
+from azure.keyvault.secrets import SecretClient
+
+credential = DefaultAzureCredential()
+secret_client = SecretClient(vault_url="https://my-key-vault.vault.azure.net/", credential=credential)
+
+secret = secret_client.set_secret("secret-name", "secret-value")
+
+print(secret.name)
+print(secret.value)
+print(secret.properties.version)
+```
+
+### Getting a secret
+
+```python
+secret = secret_client.get_secret("secret-name")
+
+print(secret.name)
+print(secret.value)
+```
+
+### Deleting a secret
+
+`begin_delete_secret` returns a poller. When soft-delete is enabled, you can call `.result()` to wait for deletion before purging.
+
+```python
+deleted_secret = secret_client.begin_delete_secret("secret-name").result()
+
+print(deleted_secret.name)
+print(deleted_secret.deleted_date)
+```
+
+### Listing secrets
+
+`list_properties_of_secrets` returns metadata only—not secret values.
+
+```python
+secret_properties = secret_client.list_properties_of_secrets()
+
+for secret_property in secret_properties:
+    print(secret_property.name)
+```
+
+---
+
+## Keys
+
+`KeyClient` manages RSA and elliptic curve keys. Keys can optionally be protected by hardware security modules (HSMs).
+
+### Creating a KeyClient
+
+```python
+import os
+from azure.identity import DefaultAzureCredential
+from azure.keyvault.keys import KeyClient
+
+VAULT_URL = os.environ["VAULT_URL"]
+credential = DefaultAzureCredential()
+client = KeyClient(vault_url=VAULT_URL, credential=credential)
+```
+
+### Creating keys
+
+Use `create_rsa_key` or `create_ec_key` for type-specific creation, or `create_key` to specify the key type directly. If a key with the same name already exists, a new version is created.
+
+```python
+from azure.identity import DefaultAzureCredential
+from azure.keyvault.keys import KeyClient
+
+credential = DefaultAzureCredential()
+key_client = KeyClient(vault_url="https://my-key-vault.vault.azure.net/", credential=credential)
+
+# Create an RSA key
+rsa_key = key_client.create_rsa_key("rsa-key-name", size=2048)
+print(rsa_key.name)
+print(rsa_key.key_type)
+
+# Create an elliptic curve key
+ec_key = key_client.create_ec_key("ec-key-name", curve="P-256")
+print(ec_key.name)
+print(ec_key.key_type)
+```
+
+### Getting a key
+
+```python
+key = key_client.get_key("key-name")
+print(key.name)
+```
+
+### Cryptographic operations
+
+`CryptographyClient` performs encrypt, decrypt, wrap, unwrap, sign, and verify operations using a stored key.
+
+```python
+from azure.identity import DefaultAzureCredential
+from azure.keyvault.keys import KeyClient
+from azure.keyvault.keys.crypto import CryptographyClient, EncryptionAlgorithm
+
+credential = DefaultAzureCredential()
+key_client = KeyClient(vault_url="https://my-key-vault.vault.azure.net/", credential=credential)
+
+key = key_client.get_key("key-name")
+crypto_client = CryptographyClient(key, credential=credential)
+plaintext = b"plaintext"
+
+result = crypto_client.encrypt(EncryptionAlgorithm.rsa_oaep_256, plaintext)
+decrypted = crypto_client.decrypt(result.algorithm, result.ciphertext)
+```
+
+### Automatic key rotation
+
+Configure a rotation policy so keys rotate automatically:
+
+```python
+from azure.keyvault.keys import KeyRotationLifetimeAction, KeyRotationPolicy, KeyRotationPolicyAction
+
+# Rotate the key two months after creation; expire after 90 days
+actions = [KeyRotationLifetimeAction(KeyRotationPolicyAction.rotate, time_after_create="P2M")]
+updated_policy = client.update_key_rotation_policy(
+    "rotation-sample-key", policy=KeyRotationPolicy(), expires_in="P90D", lifetime_actions=actions
+)
+```
+
+You can also rotate a key on demand:
+
+```python
+rotated_key = client.rotate_key("rotation-sample-key")
+print(f"Rotated the key on-demand; new version is {rotated_key.properties.version}")
+```
+
+---
+
+## Certificates
+
+`CertificateClient` manages the full lifecycle of X.509 certificates—creation, renewal, import, and deletion.
+
+### Creating a CertificateClient
+
+```python
+import os
+from azure.identity import DefaultAzureCredential
+from azure.keyvault.certificates import CertificateClient
+
+VAULT_URL = os.environ["VAULT_URL"]
+credential = DefaultAzureCredential()
+client = CertificateClient(vault_url=VAULT_URL, credential=credential)
+```
+
+### Creating a certificate
+
+`begin_create_certificate` starts a long-running operation. Use `.result()` to wait for completion.
+
+```python
+from azure.identity import DefaultAzureCredential
+from azure.keyvault.certificates import CertificateClient, CertificatePolicy
+
+credential = DefaultAzureCredential()
+certificate_client = CertificateClient(
+    vault_url="https://my-key-vault.vault.azure.net/",
+    credential=credential
+)
+
+create_certificate_poller = certificate_client.begin_create_certificate(
+    certificate_name="cert-name", policy=CertificatePolicy.get_default()
+)
+print(create_certificate_poller.result())
+```
+
+### Getting a certificate
+
+```python
+certificate = certificate_client.get_certificate("cert-name")
+
+print(certificate.name)
+print(certificate.properties.version)
+print(certificate.policy.issuer_name)
+```
+
+### Listing certificates
+
+```python
+certificates = certificate_client.list_properties_of_certificates()
+
+for certificate in certificates:
+    print(certificate.name)
+```
+
+---
+
+## Soft delete and purge protection
+
+<Note>
+Soft delete is enabled by default on all new vaults. When soft delete is active, deleted secrets, keys, and certificates are retained for a configurable retention period (7–90 days) before permanent deletion.
+</Note>
+
+When soft delete is enabled, calling `begin_delete_secret` (or the equivalent for keys and certificates) moves the resource to a "deleted" state—not immediately gone. To permanently remove it:
+
+```python
+# Wait for deletion to complete, then purge
+poller = secret_client.begin_delete_secret("secret-name")
+poller.wait()
+secret_client.purge_deleted_secret("secret-name")
+```
+
+**Purge protection** prevents permanent deletion during the retention period, even by vault administrators. Enable it when compliance requirements prohibit accidental or malicious deletion.
+
+---
+
+## Access control
+
+Key Vault supports two authorization models:
+
+<Tabs>
+  <Tab title="RBAC (recommended)">
+    Azure Role-Based Access Control (RBAC) lets you assign built-in roles—such as **Key Vault Secrets Officer** or **Key Vault Reader**—at the vault, resource group, or subscription level. RBAC is the recommended model for new vaults because it integrates with standard Azure IAM tooling.
+
+    ```bash
+    az role assignment create \
+      --role "Key Vault Secrets User" \
+      --assignee <object-id> \
+      --scope /subscriptions/<sub>/resourceGroups/<rg>/providers/Microsoft.KeyVault/vaults/<vault>
+    ```
+  </Tab>
+  <Tab title="Access policies">
+    The legacy access policy model assigns permissions directly on the vault for secrets, keys, or certificates independently. Access policies operate at the vault level only—you cannot scope them to individual resources within the vault.
+
+    ```bash
+    az keyvault set-policy \
+      --name <vault-name> \
+      --object-id <object-id> \
+      --secret-permissions get list set delete
+    ```
+  </Tab>
+</Tabs>
+
+---
+
+## Error handling
+
+Key Vault clients raise `azure.core.exceptions.ResourceNotFoundError` when a resource does not exist:
+
+```python
+from azure.identity import DefaultAzureCredential
+from azure.keyvault.secrets import SecretClient
+from azure.core.exceptions import ResourceNotFoundError
+
+credential = DefaultAzureCredential()
+secret_client = SecretClient(vault_url="https://my-key-vault.vault.azure.net/", credential=credential)
+
+try:
+    secret_client.get_secret("which-does-not-exist")
+except ResourceNotFoundError as e:
+    print(e.message)
+```
+
+<Warning>
+If you receive HTTP 429 (Too Many Requests), reduce request frequency. Use a single client instance per vault and per credential across your application—do not instantiate a new client per request.
+</Warning>
+
+Common HTTP errors and their causes:
+
+| Status | Cause |
+|---|---|
+| 401 | Authentication challenge (expected on first call) or wrong tenant |
+| 403 | Missing permissions—check access policies or RBAC role assignments |
+| 404 | Resource not found or wrong vault URL |
+| 429 | Throttling—too many requests to the vault |
+
+---
+
+## Async usage
+
+All three clients support `async/await`. Import from the `.aio` submodule:
+
+```python
+from azure.identity.aio import DefaultAzureCredential
+from azure.keyvault.secrets.aio import SecretClient
+
+credential = DefaultAzureCredential()
+secret_client = SecretClient(vault_url="https://my-key-vault.vault.azure.net/", credential=credential)
+
+async with secret_client:
+    async with credential:
+        secret = await secret_client.set_secret("secret-name", "secret-value")
+        print(secret.name)
+        print(secret.value)
+
+        secret_properties = secret_client.list_properties_of_secrets()
+        async for secret_property in secret_properties:
+            print(secret_property.name)
+```

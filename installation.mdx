@@ -1,0 +1,154 @@
+---
+title: "Installation"
+description: "Install Azure SDK for Python packages using pip or conda, set up a virtual environment, and verify your installation."
+---
+
+The Azure SDK for Python is distributed as individual packages on [PyPI](https://pypi.org/search/?q=azure-). Install only the packages you need for your application.
+
+## Python version requirements
+
+All Azure SDK for Python libraries require **Python 3.9 or later**. The libraries are tested against Python 3.9, 3.10, 3.11, 3.12, and 3.13.
+
+```bash
+python --version
+```
+
+<Warning>
+  End-of-life Python versions are not supported. Ensure you are running Python 3.9 or a more recent release before installing any Azure SDK packages.
+</Warning>
+
+## Set up a virtual environment
+
+It is recommended to install Azure SDK packages inside a virtual environment to avoid dependency conflicts.
+
+```bash
+# Create a virtual environment
+python -m venv .venv
+
+# Activate on Linux/macOS
+source .venv/bin/activate
+
+# Activate on Windows (Command Prompt)
+.venv\Scripts\activate.bat
+
+# Activate on Windows (PowerShell)
+.venv\Scripts\Activate.ps1
+```
+
+<Tip>
+  Add `.venv/` to your `.gitignore` file to avoid committing the virtual environment to source control.
+</Tip>
+
+## Install packages
+
+Install packages individually using pip. Every package you install will automatically pull in its required dependencies, including `azure-core`.
+
+<CodeGroup>
+
+```bash pip
+pip install azure-identity azure-storage-blob
+```
+
+```bash conda
+conda install -c microsoft azure-identity azure-storage-blob
+```
+
+</CodeGroup>
+
+To install multiple packages at once, list them space-separated or use a `requirements.txt` file:
+
+```bash
+pip install azure-identity azure-storage-blob azure-keyvault-secrets azure-eventhub
+```
+
+## Key packages
+
+The table below lists commonly used Azure SDK for Python packages.
+
+| Package | Description | Type |
+| --- | --- | --- |
+| `azure-identity` | Microsoft Entra ID (Azure AD) token authentication, including `DefaultAzureCredential` | Client |
+| `azure-storage-blob` | Azure Blob Storage — upload, download, and manage blobs | Client |
+| `azure-storage-queue` | Azure Queue Storage — send, receive, and manage queue messages | Client |
+| `azure-keyvault-secrets` | Azure Key Vault — store and retrieve secrets | Client |
+| `azure-keyvault-keys` | Azure Key Vault — create and manage cryptographic keys | Client |
+| `azure-keyvault-certificates` | Azure Key Vault — manage X.509 certificates | Client |
+| `azure-eventhub` | Azure Event Hubs — send and receive events at scale | Client |
+| `azure-cosmos` | Azure Cosmos DB — interact with NoSQL database accounts | Client |
+| `azure-mgmt-compute` | Provision and manage virtual machines, disks, and related resources | Management |
+| `azure-mgmt-storage` | Provision and manage Azure Storage accounts | Management |
+| `azure-mgmt-network` | Provision and manage virtual networks, subnets, and network interfaces | Management |
+
+## Verify installation
+
+After installing a package, verify it is available by importing it and checking the version:
+
+```python
+import azure.identity
+import azure.storage.blob
+
+print(azure.identity.__version__)
+print(azure.storage.blob.__version__)
+```
+
+You can also use pip to inspect installed packages:
+
+```bash
+pip show azure-identity
+pip show azure-storage-blob
+```
+
+## Installing with conda
+
+Azure SDK packages are available through the [Microsoft Anaconda channel](https://anaconda.org/microsoft). Use conda when working in data science environments or when you prefer conda-managed dependencies.
+
+<CodeGroup>
+
+```bash Install individual packages
+conda install -c microsoft azure-identity
+conda install -c microsoft azure-storage-blob
+```
+
+```bash Install from a conda environment file
+# environment.yml
+# name: myenv
+# channels:
+#   - microsoft
+#   - defaults
+# dependencies:
+#   - python=3.11
+#   - azure-identity
+#   - azure-storage-blob
+conda env create -f environment.yml
+```
+
+</CodeGroup>
+
+<Note>
+  Not all packages are available on the Microsoft conda channel. If a package is missing, install it with pip inside your conda environment: `pip install azure-eventhub`.
+</Note>
+
+## Upgrading packages
+
+To upgrade an installed package to the latest version:
+
+```bash
+pip install --upgrade azure-storage-blob
+```
+
+To upgrade all Azure SDK packages listed in a `requirements.txt`:
+
+```bash
+pip install --upgrade -r requirements.txt
+```
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Upload and download your first blob with a complete working example.
+  </Card>
+  <Card title="Introduction" icon="book-open" href="/introduction">
+    Learn about client and management libraries and package naming conventions.
+  </Card>
+</CardGroup>

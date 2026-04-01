@@ -1,0 +1,612 @@
+---
+title: "azure-cosmos"
+description: "Python client library for Azure Cosmos DB SQL API. Provides clients for managing databases, containers, and JSON document items."
+---
+
+The `azure-cosmos` package provides a Python client library for the [Azure Cosmos DB SQL API](https://learn.microsoft.com/azure/cosmos-db/introduction), a globally distributed, multi-model database service. Use this SDK to create and manage databases and containers, and to create, read, update, delete, and query JSON document items.
+
+<Note>
+  This SDK is for the **SQL API** only. For MongoDB, Cassandra, Gremlin, or Table APIs, see the [Azure Cosmos DB documentation](https://learn.microsoft.com/azure/cosmos-db/introduction) to select the appropriate SDK.
+</Note>
+
+## Installation
+
+```bash
+pip install azure-cosmos
+```
+
+## Authentication
+
+<AccordionGroup>
+  <Accordion title="Account key (primary key)">
+    ```python
+    import os
+    from azure.cosmos import CosmosClient
+
+    client = CosmosClient(
+        url=os.environ["ACCOUNT_URI"],
+        credential=os.environ["ACCOUNT_KEY"]
+    )
+    ```
+  </Accordion>
+  <Accordion title="Azure Active Directory (recommended)">
+    ```python
+    import os
+    from azure.cosmos import CosmosClient
+    from azure.identity import DefaultAzureCredential
+
+    client = CosmosClient(
+        url=os.environ["ACCOUNT_URI"],
+        credential=DefaultAzureCredential()
+    )
+    ```
+
+    <Note>
+      The managed identity or service principal used for AAD authentication must have `readMetadata` permissions on the Cosmos DB account. See [Set up RBAC for AAD authentication](https://learn.microsoft.com/azure/cosmos-db/how-to-setup-rbac).
+    </Note>
+  </Accordion>
+</AccordionGroup>
+
+---
+
+## CosmosClient
+
+The top-level client for interacting with an Azure Cosmos DB account. Use it to create and manage databases.
+
+### Constructor
+
+```python
+from azure.cosmos import CosmosClient
+
+client = CosmosClient(url, credential, **kwargs)
+```
+
+<ParamField path="url" type="string" required>
+  The URL of the Cosmos DB account endpoint. For example, `https://<account-name>.documents.azure.com:443/`.
+</ParamField>
+
+<ParamField path="credential" type="string | TokenCredential" required>
+  The account primary or secondary key as a string, or a `TokenCredential` instance (e.g. `DefaultAzureCredential`) from `azure-identity` for AAD authentication.
+</ParamField>
+
+<ParamField path="consistency_level" type="string">
+  Override the account-level consistency level for all requests. Valid values: `"Strong"`, `"BoundedStaleness"`, `"Session"`, `"ConsistentPrefix"`, `"Eventual"`. Defaults to the account's configured consistency level.
+</ParamField>
+
+<ParamField path="preferred_locations" type="list[string]">
+  Ordered list of preferred regions for read requests. Requests fall back down the list on failure, then to the write region.
+</ParamField>
+
+<ParamField path="**kwargs" type="Any">
+  Additional keyword arguments, including `retry_total`, `connection_timeout`, and `availability_strategy`. See [optional configuration](#optional-configuration).
+</ParamField>
+
+### Methods
+
+<AccordionGroup>
+  <Accordion title="create_database">
+    Creates a new database in the Cosmos DB account.
+
+    ```python
+    database = client.create_database(id="myDatabase")
+    ```
+
+    | Parameter | Type | Description |
+    |-----------|------|-------------|
+    | `id` | `str` | The ID (name) of the new database. Must be unique within the account. |
+    | `offer_throughput` | `int` | Provisioned throughput in RU/s for the database. |
+    | `session_token` | `str` | Token for session consistency. |
+
+    **Returns:** `DatabaseProxy`
+
+    **Raises:** `CosmosResourceExistsError` if the database already exists.
+  </Accordion>
+
+  <Accordion title="create_database_if_not_exists">
+    Creates a database if it does not already exist. Returns the existing database if it does.
+
+    ```python
+    database = client.create_database_if_not_exists(id="myDatabase")
+    ```
+
+    | Parameter | Type | Description |
+    |-----------|------|-------------|
+    | `id` | `str` | The ID of the database. |
+    | `offer_throughput` | `int` | Provisioned throughput in RU/s. Applied only when creating; ignored for existing databases. |
+
+    **Returns:** `DatabaseProxy`
+  </Accordion>
+
+  <Accordion title="get_database_client">
+    Returns a `DatabaseProxy` for an existing database. Does not make a network call.
+
+    ```python
+    database = client.get_database_client("myDatabase")
+    ```
+
+    | Parameter | Type | Description |
+    |-----------|------|-------------|
+    | `database` | `str` or `DatabaseProxy` or `dict` | The database ID, proxy, or dict with `"id"` key. |
+
+    **Returns:** `DatabaseProxy`
+  </Accordion>
+
+  <Accordion title="list_databases">
+    Returns an iterable of all databases in the account.
+
+    ```python
+    for db in client.list_databases():
+        print(db["id"])
+    ```
+
+    | Parameter | Type | Description |
+    |-----------|------|-------------|
+    | `max_item_count` | `int` | Maximum number of items to return per page. |
+
+    **Returns:** `ItemPaged[dict]`
+  </Accordion>
+
+  <Accordion title="delete_database">
+    Deletes the specified database and all its containers and items.
+
+    ```python
+    client.delete_database("myDatabase")
+    ```
+
+    | Parameter | Type | Description |
+    |-----------|------|-------------|
+    | `database` | `str` or `DatabaseProxy` or `dict` | The database ID, proxy, or dict with `"id"` key. |
+
+    **Returns:** `None`
+
+    <Warning>
+      Deleting a database permanently removes all containers and items within it. This action cannot be undone.
+    </Warning>
+  </Accordion>
+</AccordionGroup>
+
+---
+
+## DatabaseProxy
+
+Represents a specific database in a Cosmos DB account. Obtained from `CosmosClient.get_database_client()`, `CosmosClient.create_database()`, or `CosmosClient.create_database_if_not_exists()`.
+
+```python
+database = client.get_database_client("myDatabase")
+```
+
+### Methods
+
+<AccordionGroup>
+  <Accordion title="create_container">
+    Creates a new container in the database.
+
+    ```python
+    from azure.cosmos import PartitionKey
+
+    container = database.create_container(
+        id="products",
+        partition_key=PartitionKey(path="/category"),
+        offer_throughput=400
+    )
+    ```
+
+    | Parameter | Type | Description |
+    |-----------|------|-------------|
+    | `id` | `str` | The ID of the new container. |
+    | `partition_key` | `PartitionKey` | The partition key definition for the container. |
+    | `offer_throughput` | `int` | Dedicated provisioned throughput in RU/s. |
+    | `indexing_policy` | `dict` | Indexing policy configuration. |
+    | `default_ttl` | `int` | Default time-to-live (TTL) in seconds for items. Use `-1` for no expiry. |
+    | `analytical_storage_ttl` | `int` | TTL for analytical store. Use `-1` for indefinite storage. |
+
+    **Returns:** `ContainerProxy`
+
+    **Raises:** `CosmosResourceExistsError` if the container already exists.
+  </Accordion>
+
+  <Accordion title="create_container_if_not_exists">
+    Creates a container if it does not already exist. Returns the existing container otherwise.
+
+    ```python
+    from azure.cosmos import PartitionKey
+
+    container = database.create_container_if_not_exists(
+        id="products",
+        partition_key=PartitionKey(path="/category")
+    )
+    ```
+
+    | Parameter | Type | Description |
+    |-----------|------|-------------|
+    | `id` | `str` | The ID of the container. |
+    | `partition_key` | `PartitionKey` | The partition key definition. |
+    | `offer_throughput` | `int` | Provisioned throughput. Applied only when creating. |
+
+    **Returns:** `ContainerProxy`
+  </Accordion>
+
+  <Accordion title="get_container_client">
+    Returns a `ContainerProxy` for an existing container without making a network call.
+
+    ```python
+    container = database.get_container_client("products")
+    ```
+
+    | Parameter | Type | Description |
+    |-----------|------|-------------|
+    | `container` | `str` or `ContainerProxy` or `dict` | The container ID, proxy, or dict with `"id"` key. |
+
+    **Returns:** `ContainerProxy`
+  </Accordion>
+
+  <Accordion title="list_containers">
+    Returns an iterable of containers in the database.
+
+    ```python
+    for container in database.list_containers():
+        print(container["id"])
+    ```
+
+    | Parameter | Type | Description |
+    |-----------|------|-------------|
+    | `max_item_count` | `int` | Maximum number of containers to return per page. |
+
+    **Returns:** `ItemPaged[dict]`
+  </Accordion>
+
+  <Accordion title="delete_container">
+    Deletes the specified container and all items within it.
+
+    ```python
+    database.delete_container("products")
+    ```
+
+    | Parameter | Type | Description |
+    |-----------|------|-------------|
+    | `container` | `str` or `ContainerProxy` or `dict` | The container to delete. |
+
+    **Returns:** `None`
+
+    <Warning>
+      Deleting a container permanently removes all items stored in it. This action cannot be undone.
+    </Warning>
+  </Accordion>
+
+  <Accordion title="get_throughput">
+    Returns the current provisioned throughput for the database.
+
+    ```python
+    offer = database.get_throughput()
+    print(offer.offer_throughput)
+    ```
+
+    **Returns:** `ThroughputProperties`
+
+    **Raises:** `CosmosHttpResponseError` if the database does not have dedicated throughput.
+  </Accordion>
+</AccordionGroup>
+
+---
+
+## ContainerProxy
+
+Represents a specific container (collection) in a Cosmos DB database. Obtained from `DatabaseProxy.get_container_client()`, `DatabaseProxy.create_container()`, or `DatabaseProxy.create_container_if_not_exists()`.
+
+```python
+container = database.get_container_client("products")
+```
+
+### Methods
+
+<AccordionGroup>
+  <Accordion title="create_item">
+    Creates a new item in the container.
+
+    ```python
+    item = container.create_item(body={"id": "item1", "category": "widgets", "name": "Widget A"})
+    ```
+
+    | Parameter | Type | Description |
+    |-----------|------|-------------|
+    | `body` | `dict` | A dict-like object representing the item. Must include an `"id"` key with a unique string value. |
+
+    **Returns:** `dict` — the created item, including system-generated properties.
+
+    **Raises:** `CosmosResourceExistsError` if an item with the same `id` already exists in the same partition.
+  </Accordion>
+
+  <Accordion title="read_item">
+    Reads a single item by its ID and partition key.
+
+    ```python
+    item = container.read_item(item="item1", partition_key="widgets")
+    print(item["name"])
+    ```
+
+    | Parameter | Type | Description |
+    |-----------|------|-------------|
+    | `item` | `str` or `dict` | The item ID or a dict with an `"id"` key. |
+    | `partition_key` | `str`, `int`, `float`, or `bool` | The partition key value for the item. |
+
+    **Returns:** `dict` — the item document.
+
+    **Raises:** `CosmosResourceNotFoundError` if no item with the given ID exists in the specified partition.
+  </Accordion>
+
+  <Accordion title="upsert_item">
+    Creates or replaces an item. If an item with the same `id` already exists in the same partition, it is replaced entirely.
+
+    ```python
+    for i in range(10):
+        container.upsert_item({
+            "id": f"item{i}",
+            "category": "widgets",
+            "value": i * 10
+        })
+    ```
+
+    | Parameter | Type | Description |
+    |-----------|------|-------------|
+    | `body` | `dict` | A dict-like object representing the item. |
+
+    **Returns:** `dict` — the upserted item.
+  </Accordion>
+
+  <Accordion title="replace_item">
+    Replaces the entire contents of an existing item.
+
+    ```python
+    item = container.read_item("item1", partition_key="widgets")
+    item["value"] = 999
+    container.replace_item(item=item["id"], body=item)
+    ```
+
+    | Parameter | Type | Description |
+    |-----------|------|-------------|
+    | `item` | `str` or `dict` | The item ID or a dict with an `"id"` key. |
+    | `body` | `dict` | The replacement item document. |
+
+    **Returns:** `dict` — the replaced item.
+
+    **Raises:** `CosmosResourceNotFoundError` if the item does not exist.
+  </Accordion>
+
+  <Accordion title="delete_item">
+    Deletes an item from the container.
+
+    ```python
+    container.delete_item(item="item1", partition_key="widgets")
+    ```
+
+    | Parameter | Type | Description |
+    |-----------|------|-------------|
+    | `item` | `str` or `dict` | The item ID or a dict with an `"id"` key. |
+    | `partition_key` | `str`, `int`, `float`, or `bool` | The partition key value for the item. |
+
+    **Returns:** `None`
+  </Accordion>
+
+  <Accordion title="query_items">
+    Executes a SQL query against the container and returns matching items.
+
+    ```python
+    # Simple query
+    for item in container.query_items(
+        query="SELECT * FROM c WHERE c.category = 'widgets'",
+        partition_key="widgets"
+    ):
+        print(item["id"], item["name"])
+
+    # Parameterized query
+    for item in container.query_items(
+        query="SELECT * FROM c WHERE c.category = @cat",
+        parameters=[{"name": "@cat", "value": "widgets"}],
+        partition_key="widgets"
+    ):
+        print(item)
+
+    # Cross-partition query
+    for item in container.query_items(
+        query="SELECT c.id, c.name FROM c",
+        enable_cross_partition_query=True,
+        max_item_count=50
+    ):
+        print(item)
+    ```
+
+    <ParamField path="query" type="string" required>
+      The SQL query string. Supports a subset of SQL including `SELECT`, `FROM`, `WHERE`, `ORDER BY`, `GROUP BY`, `JOIN`, and built-in functions.
+    </ParamField>
+
+    <ParamField path="parameters" type="list[dict]">
+      A list of parameter dicts for parameterized queries. Each dict must have `"name"` (the placeholder, prefixed with `@`) and `"value"` keys.
+    </ParamField>
+
+    <ParamField path="partition_key" type="string | int | float | bool">
+      Scopes the query to a single logical partition. Omit (along with `enable_cross_partition_query=True`) to query all partitions.
+    </ParamField>
+
+    <ParamField path="enable_cross_partition_query" type="boolean" default="None">
+      Set to `True` to allow the query to fan out across all partitions. Must be specified when `partition_key` is not provided.
+    </ParamField>
+
+    <ParamField path="max_item_count" type="integer">
+      Maximum number of items per page. Set to `None` (default) to let the service determine the optimal page size.
+    </ParamField>
+
+    **Returns:** `ItemPaged[dict]` — an iterable of matching item documents.
+
+    <Note>
+      When using queries by `id`, always pass a string. Cosmos DB only allows string `id` values and returns no results or errors for non-string types.
+    </Note>
+  </Accordion>
+
+  <Accordion title="read_all_items">
+    Returns all items in the container. Equivalent to `SELECT * FROM c` across all partitions.
+
+    ```python
+    for item in container.read_all_items(max_item_count=100):
+        print(item["id"])
+    ```
+
+    | Parameter | Type | Description |
+    |-----------|------|-------------|
+    | `max_item_count` | `int` | Maximum number of items per page. |
+
+    **Returns:** `ItemPaged[dict]`
+  </Accordion>
+
+  <Accordion title="get_throughput">
+    Returns the current provisioned throughput for the container.
+
+    ```python
+    offer = container.get_throughput()
+    print(offer.offer_throughput)
+    ```
+
+    **Returns:** `ThroughputProperties`
+
+    **Raises:** `CosmosHttpResponseError` if the container does not have dedicated throughput.
+  </Accordion>
+
+  <Accordion title="replace_throughput">
+    Sets a new provisioned throughput value for the container.
+
+    ```python
+    container.replace_throughput(throughput=1000)
+    ```
+
+    | Parameter | Type | Description |
+    |-----------|------|-------------|
+    | `throughput` | `int` or `ThroughputProperties` | The new throughput value in RU/s. |
+
+    **Returns:** `ThroughputProperties`
+  </Accordion>
+</AccordionGroup>
+
+---
+
+## PartitionKey
+
+Defines the partition key path for a container.
+
+```python
+from azure.cosmos import PartitionKey
+
+pk = PartitionKey(path="/category")
+```
+
+### Constructor
+
+<ParamField path="path" type="string" required>
+  The path to the partition key property in your item documents. Must begin with `/`. For example, `"/userId"` or `"/category/type"`.
+</ParamField>
+
+<ParamField path="kind" type="string" default="Hash">
+  The kind of partition key. Currently only `"Hash"` is supported.
+</ParamField>
+
+### Example
+
+```python
+from azure.cosmos import CosmosClient, PartitionKey
+import os
+
+client = CosmosClient(url=os.environ["ACCOUNT_URI"], credential=os.environ["ACCOUNT_KEY"])
+database = client.get_database_client("myDatabase")
+
+container = database.create_container_if_not_exists(
+    id="products",
+    partition_key=PartitionKey(path="/category")
+)
+
+# Items must include the partition key field
+container.upsert_item({"id": "item1", "category": "electronics", "name": "Keyboard"})
+container.upsert_item({"id": "item2", "category": "furniture",   "name": "Desk"})
+
+# Single-partition query
+for item in container.query_items(
+    query="SELECT * FROM c WHERE c.name = @name",
+    parameters=[{"name": "@name", "value": "Keyboard"}],
+    partition_key="electronics"
+):
+    print(item)
+```
+
+---
+
+## Optional configuration
+
+Common keyword arguments accepted by `CosmosClient` and individual operations.
+
+**Client-level kwargs:**
+
+| Kwarg | Type | Description |
+|-------|------|-------------|
+| `consistency_level` | `str` | Override the account consistency level. |
+| `preferred_locations` | `list[str]` | Ordered list of preferred read regions. |
+| `retry_write` | `int` | Enable native retryable writes for non-idempotent error codes (`408`, `5xx`). |
+| `availability_strategy` | `bool` or `dict` | Enable cross-region hedging. Pass `True` for defaults or a dict with `threshold_ms` and `threshold_steps_ms`. |
+
+**Per-operation kwargs:**
+
+| Kwarg | Type | Description |
+|-------|------|-------------|
+| `session_token` | `str` | Session token for session consistency. |
+| `initial_headers` | `dict` | Custom headers to include in the request. |
+| `max_integrated_cache_staleness_in_ms` | `int` | Maximum staleness for integrated cache hits on point reads and queries. |
+
+## Error handling
+
+Cosmos DB operations raise exceptions from `azure.cosmos.exceptions`:
+
+```python
+from azure.cosmos import CosmosClient, exceptions
+
+client = CosmosClient(url, credential)
+database = client.get_database_client("myDatabase")
+
+try:
+    database.create_container(id="products", partition_key=PartitionKey(path="/id"))
+except exceptions.CosmosResourceExistsError:
+    container = database.get_container_client("products")
+except exceptions.CosmosHttpResponseError as e:
+    print(f"Request failed: {e.status_code} — {e.message}")
+    raise
+```
+
+| Exception | Description |
+|-----------|-------------|
+| `CosmosHttpResponseError` | Base exception for all HTTP errors from the service. |
+| `CosmosResourceExistsError` | A resource with the given ID already exists (`409 Conflict`). |
+| `CosmosResourceNotFoundError` | The requested resource was not found (`404 Not Found`). |
+| `CosmosAccessConditionFailedError` | An ETag condition was not met (`412 Precondition Failed`). |
+| `CosmosBatchOperationError` | One or more operations in a transactional batch failed. |
+
+## Async client
+
+An async version of every client is available under `azure.cosmos.aio`:
+
+```python
+from azure.cosmos.aio import CosmosClient
+import os
+
+async def main():
+    async with CosmosClient(os.environ["ACCOUNT_URI"], credential=os.environ["ACCOUNT_KEY"]) as client:
+        database = client.get_database_client("myDatabase")
+        container = database.get_container_client("products")
+
+        await container.upsert_item({"id": "item1", "category": "widgets"})
+
+        async for item in container.query_items(query="SELECT * FROM c"):
+            print(item["id"])
+```
+
+<Note>
+  The async client does not have an `enable_cross_partition_query` flag — queries without a `partition_key` attempt cross-partition execution by default.
+</Note>
+
+<Tip>
+  Use `async with CosmosClient(...) as client:` to ensure the client is properly initialized and closed. Calling `await client.close()` manually is also supported but not recommended.
+</Tip>

@@ -1,0 +1,327 @@
+---
+title: "Managed identity"
+description: "Authenticate Azure-hosted applications without secrets using system-assigned or user-assigned managed identities and ManagedIdentityCredential."
+---
+
+Managed identity lets Azure resources authenticate to other Azure services without storing credentials in code or configuration. Azure manages the identity lifecycle and rotates credentials automatically.
+
+## System-assigned vs user-assigned
+
+<CardGroup cols={2}>
+  <Card title="System-assigned" icon="circle-dot">
+    Tied to a single Azure resource. Created and deleted with the resource. One resource, one identity.
+  </Card>
+  <Card title="User-assigned" icon="user">
+    Created as a standalone Azure resource. Can be assigned to multiple resources. Persists independently of the resources it is assigned to.
+  </Card>
+</CardGroup>
+
+## ManagedIdentityCredential
+
+`ManagedIdentityCredential` authenticates using whichever managed identity is available in the current hosting environment. It automatically detects the environment (App Service, VM, AKS, Service Fabric, Azure Arc, Azure ML, Cloud Shell) from environment variables.
+
+### Constructor signature
+
+```python
+class ManagedIdentityCredential:
+    def __init__(
+        self,
+        *,
+        client_id: Optional[str] = None,
+        identity_config: Optional[Mapping[str, str]] = None,
+        **kwargs,
+    ) -> None: ...
+```
+
+### System-assigned identity
+
+```python
+from azure.identity import ManagedIdentityCredential
+from azure.keyvault.secrets import SecretClient
+
+credential = ManagedIdentityCredential()
+client = SecretClient("https://my-vault.vault.azure.net", credential)
+```
+
+### User-assigned identity
+
+Specify the identity's client ID when there is more than one user-assigned identity on the resource, or when using a user-assigned identity:
+
+```python
+from azure.identity import ManagedIdentityCredential
+
+credential = ManagedIdentityCredential(
+    client_id="your-managed-identity-client-id"
+)
+```
+
+You can also specify by object ID or resource ID using `identity_config`:
+
+```python
+from azure.identity import ManagedIdentityCredential
+
+# By object ID
+credential = ManagedIdentityCredential(
+    identity_config={"object_id": "your-object-id"}
+)
+
+# By resource ID
+credential = ManagedIdentityCredential(
+    identity_config={"resource_id": "/subscriptions/.../resourceGroups/.../providers/Microsoft.ManagedIdentity/userAssignedIdentities/my-identity"}
+)
+```
+
+## Supported Azure services
+
+`ManagedIdentityCredential` works on the following hosts:
+
+| Service | Notes |
+|---|---|
+| Azure App Service and Azure Functions | Uses `IDENTITY_ENDPOINT` and `IDENTITY_HEADER` env vars |
+| Azure Virtual Machines and Scale Sets | Uses the IMDS endpoint |
+| Azure Kubernetes Service (AKS) | Requires workload identity or pod identity configuration |
+| Azure Arc | Uses `IDENTITY_ENDPOINT` and `IMDS_ENDPOINT` env vars |
+| Azure Service Fabric | Uses `IDENTITY_ENDPOINT`, `IDENTITY_HEADER`, and `IDENTITY_SERVER_THUMBPRINT` |
+| Azure Cloud Shell | Uses `MSI_ENDPOINT` env var |
+| Azure ML | Uses `MSI_ENDPOINT` and `MSI_SECRET` env vars |
+
+## Enabling managed identity on Azure resources
+
+### App Service
+
+<Steps>
+  <Step title="Open your App Service in the Azure portal">
+    Navigate to your App Service resource.
+  </Step>
+  <Step title="Go to Settings > Identity">
+    In the left menu, select **Settings** then **Identity**.
+  </Step>
+  <Step title="Enable system-assigned identity">
+    On the **System assigned** tab, set **Status** to **On** and click **Save**. Azure will create and register the identity with Microsoft Entra ID.
+  </Step>
+  <Step title="Grant the identity access">
+    Navigate to the Azure resource you want to access (for example, a Key Vault). Go to **Access control (IAM)**, click **Add role assignment**, and assign the appropriate role to the managed identity.
+  </Step>
+  <Step title="Use ManagedIdentityCredential in your code">
+    ```python
+    from azure.identity import ManagedIdentityCredential
+    from azure.keyvault.secrets import SecretClient
+
+    credential = ManagedIdentityCredential()
+    client = SecretClient("https://my-vault.vault.azure.net", credential)
+    secret = client.get_secret("my-secret")
+    ```
+  </Step>
+</Steps>
+
+### Azure Virtual Machine
+
+<Steps>
+  <Step title="Open your VM in the Azure portal">
+    Navigate to the Virtual Machine resource.
+  </Step>
+  <Step title="Go to Security > Identity">
+    In the left menu, select **Security** then **Identity**.
+  </Step>
+  <Step title="Enable system-assigned identity">
+    On the **System assigned** tab, set **Status** to **On** and click **Save**.
+  </Step>
+  <Step title="Grant the identity access">
+    Assign the required RBAC role to the managed identity on the target Azure resource.
+  </Step>
+  <Step title="Use ManagedIdentityCredential in your code">
+    ```python
+    from azure.identity import ManagedIdentityCredential
+
+    credential = ManagedIdentityCredential()
+    ```
+  </Step>
+</Steps>
+
+### Azure Kubernetes Service (AKS) with workload identity
+
+<Steps>
+  <Step title="Enable workload identity on the AKS cluster">
+    ```bash
+    az aks update \
+      --resource-group my-resource-group \
+      --name my-cluster \
+      --enable-oidc-issuer \
+      --enable-workload-identity
+    ```
+  </Step>
+  <Step title="Create a user-assigned managed identity">
+    ```bash
+    az identity create \
+      --resource-group my-resource-group \
+      --name my-workload-identity
+    ```
+  </Step>
+  <Step title="Create a federated identity credential">
+    ```bash
+    az identity federated-credential create \
+      --name my-federated-credential \
+      --identity-name my-workload-identity \
+      --resource-group my-resource-group \
+      --issuer "$(az aks show --name my-cluster --resource-group my-resource-group --query oidcIssuerProfile.issuerUrl -o tsv)" \
+      --subject "system:serviceaccount:my-namespace:my-service-account"
+    ```
+  </Step>
+  <Step title="Annotate the Kubernetes service account">
+    ```yaml
+    apiVersion: v1
+    kind: ServiceAccount
+    metadata:
+      name: my-service-account
+      namespace: my-namespace
+      annotations:
+        azure.workload.identity/client-id: "<managed-identity-client-id>"
+    ```
+  </Step>
+  <Step title="Label your pod">
+    ```yaml
+    apiVersion: v1
+    kind: Pod
+    spec:
+      serviceAccountName: my-service-account
+      labels:
+        azure.workload.identity/use: "true"
+    ```
+  </Step>
+  <Step title="Use DefaultAzureCredential in your code">
+    ```python
+    from azure.identity import DefaultAzureCredential
+
+    # WorkloadIdentityCredential or ManagedIdentityCredential will be selected automatically
+    credential = DefaultAzureCredential()
+    ```
+  </Step>
+</Steps>
+
+## Using user-assigned identity with DefaultAzureCredential
+
+When you have a user-assigned identity, pass its client ID to `DefaultAzureCredential` so the correct identity is selected:
+
+```python
+from azure.identity import DefaultAzureCredential
+
+credential = DefaultAzureCredential(
+    managed_identity_client_id="your-managed-identity-client-id"
+)
+```
+
+Alternatively, set the `AZURE_CLIENT_ID` environment variable:
+
+```bash
+export AZURE_CLIENT_ID="your-managed-identity-client-id"
+```
+
+## The IMDS endpoint
+
+On Azure Virtual Machines and Scale Sets, managed identity tokens are obtained from the Instance Metadata Service (IMDS) endpoint:
+
+```
+http://169.254.169.254/metadata/identity/oauth2/token
+```
+
+This endpoint is only reachable from within the Azure VM — it is a non-routable link-local address. The `ManagedIdentityCredential` sends a `Metadata: true` header with each request to distinguish legitimate VM traffic from potential server-side request forgery (SSRF) attacks.
+
+<Warning>
+Do not configure proxies or gateways that intercept traffic to `http://169.254.169.254/`. IMDS requests must reach the endpoint directly. If a proxy is present, calls will fail with a gateway error.
+</Warning>
+
+### Verifying the IMDS endpoint is reachable
+
+If you have SSH access to the VM, you can test the endpoint manually:
+
+```bash
+curl 'http://169.254.169.254/metadata/identity/oauth2/token?resource=https://management.core.windows.net&api-version=2018-02-01' -H "Metadata: true"
+```
+
+<Warning>
+The response contains a valid access token. Do not share the output of this command.
+</Warning>
+
+## Token caching
+
+`ManagedIdentityCredential` supports in-memory token caching by default. It does not support persistent disk caching.
+
+The in-memory cache is active for the lifetime of the credential object. If you need multiple clients to share a token, reuse the same credential instance:
+
+```python
+from azure.identity import ManagedIdentityCredential
+from azure.keyvault.secrets import SecretClient
+from azure.storage.blob import BlobServiceClient
+
+# Reuse one credential across multiple clients
+credential = ManagedIdentityCredential()
+
+kv_client = SecretClient("https://my-vault.vault.azure.net", credential)
+blob_client = BlobServiceClient("https://myaccount.blob.core.windows.net", credential)
+```
+
+## Troubleshooting managed identity
+
+### Common errors
+
+<AccordionGroup>
+  <Accordion title="CredentialUnavailableError: The requested identity hasn't been assigned to this resource">
+    The IMDS endpoint returned HTTP 400. This means the identity specified by `client_id` is not assigned to the resource.
+
+    **Mitigation:** Verify that the managed identity is assigned to the resource and that the `client_id` value is correct. For system-assigned identity, omit `client_id` entirely.
+  </Accordion>
+
+  <Accordion title="CredentialUnavailableError: No response from the IMDS endpoint">
+    The credential could not reach the IMDS endpoint. This usually means managed identity is not enabled, or a proxy is blocking the request.
+
+    **Mitigation:**
+    - Confirm managed identity is enabled on the resource (check the Identity blade in the Azure portal).
+    - Ensure no proxy or gateway intercepts traffic to `http://169.254.169.254/`.
+    - Verify using the `curl` command shown above.
+  </Accordion>
+
+  <Accordion title="CredentialUnavailableError: ManagedIdentityCredential authentication unavailable (App Service)">
+    The `IDENTITY_ENDPOINT` and `IDENTITY_HEADER` environment variables set by the App Service host are missing.
+
+    **Mitigation:** Confirm that managed identity is enabled on the App Service. If you recently enabled it, redeploy or restart the application so the environment variables are injected.
+
+    Verify from the App Service SSH console:
+    ```bash
+    curl "$IDENTITY_ENDPOINT?resource=https://management.azure.com&api-version=2019-08-01" -H "X-IDENTITY-HEADER: $IDENTITY_HEADER"
+    ```
+  </Accordion>
+
+  <Accordion title="Request failed due to a gateway error (502 or 504)">
+    A proxy or gateway is intercepting IMDS requests.
+
+    **Mitigation:** Disable proxies or gateways for traffic to `http://169.254.169.254/`.
+  </Accordion>
+</AccordionGroup>
+
+### Enabling debug logging
+
+Enable `DEBUG`-level logging to see which managed identity endpoint is being used and the full request/response details:
+
+```python
+import logging
+from azure.identity import ManagedIdentityCredential
+
+logging.basicConfig(level=logging.DEBUG)
+
+credential = ManagedIdentityCredential(logging_enable=True)
+```
+
+<Warning>
+`DEBUG`-level logs may contain sensitive information including access tokens. Protect log output accordingly.
+</Warning>
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Authentication overview" icon="shield-check" href="/authentication/overview">
+    Learn about all credential types and how token caching works.
+  </Card>
+  <Card title="Credential chains" icon="link" href="/authentication/credential-chains">
+    Combine ManagedIdentityCredential with other credentials in a fallback chain.
+  </Card>
+</CardGroup>

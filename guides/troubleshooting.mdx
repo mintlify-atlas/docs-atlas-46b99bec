@@ -1,0 +1,503 @@
+---
+title: "Troubleshooting"
+description: "Diagnose and resolve common errors in the Azure SDK for Python, including authentication failures, HTTP errors, connection issues, and service-specific problems."
+---
+
+This guide covers the most frequent issues encountered with the Azure SDK for Python. Enable logging first — it is the single most effective diagnostic step for any problem.
+
+## Enable logging
+
+All Azure SDK clients use the standard Python `logging` module. Basic HTTP session info (URLs, headers) is logged at `INFO` level. Full request/response bodies and unredacted headers are logged at `DEBUG` level.
+
+```python
+import logging
+import sys
+
+# Log everything from the Azure SDK to stdout
+logger = logging.getLogger("azure")
+logger.setLevel(logging.DEBUG)
+
+handler = logging.StreamHandler(stream=sys.stdout)
+logger.addHandler(handler)
+```
+
+You can also set the log level via environment variable before starting your application:
+
+```bash
+export AZURE_LOG_LEVEL=DEBUG
+```
+
+To enable verbose logging for a single operation only, pass `logging_enable=True`:
+
+```python
+secret = client.get_secret("my-secret", logging_enable=True)
+```
+
+<Warning>
+  `DEBUG` level logs include unredacted HTTP headers and may expose credentials or tokens. Do not use `DEBUG` logging in production or commit logs to source control.
+</Warning>
+
+---
+
+## Authentication errors
+
+<AccordionGroup>
+
+<Accordion title="ClientAuthenticationError — general authentication failure">
+
+**Symptom:** Any service client method raises `ClientAuthenticationError`.
+
+**Cause:** The credential failed to obtain a token. The error message includes the failing credential type and, when available, an STS error code and message from Microsoft Entra.
+
+**Solution:**
+
+```python
+from azure.core.exceptions import ClientAuthenticationError
+from azure.identity import DefaultAzureCredential
+from azure.keyvault.secrets import SecretClient
+
+client = SecretClient("https://myvault.vault.azure.net/", DefaultAzureCredential())
+try:
+    secret = client.get_secret("secret1")
+except ClientAuthenticationError as ex:
+    print(ex.message)  # Includes failing credential type and STS error code
+```
+
+Read the error message carefully:
+- **Failing Credential Type** — which credential in the chain failed.
+- **STS Error Code** — e.g. `AADSTS7000215` (invalid secret), `AADSTS700016` (app not found in tenant).
+
+</Accordion>
+
+<Accordion title="CredentialUnavailableError — credential not configured">
+
+**Symptom:** `CredentialUnavailableError` is raised, often with a message like "DefaultAzureCredential failed to retrieve a token from the included credentials."
+
+**Cause:** The credential cannot authenticate in the current environment because required configuration or tooling is missing. For `DefaultAzureCredential`, every credential in the chain raised this error.
+
+**Solution:**
+
+1. Enable `DEBUG` logging to see which credentials were attempted.
+2. Check the relevant section below for your specific credential type.
+3. Verify environment variables are set **before** application startup, not at runtime.
+
+</Accordion>
+
+<Accordion title="DefaultAzureCredential — wrong account or unexpected credential">
+
+**Symptom:** Authentication succeeds but the service returns 401 or 403 — the wrong identity authenticated.
+
+**Solution:** Enable `DEBUG` logging to identify which credential returned the token. Then either:
+
+- Sign out of the corresponding development tool (Azure CLI, VS Code, etc.), or
+- Exclude that credential explicitly:
+
+```python
+from azure.identity import DefaultAzureCredential
+
+# Exclude CLI and VS Code credentials in production
+credential = DefaultAzureCredential(
+    exclude_cli_credential=True,
+    exclude_visual_studio_code_credential=True
+)
+```
+
+</Accordion>
+
+<Accordion title="EnvironmentCredential — environment variables not configured">
+
+**Symptom:** `CredentialUnavailableError: Environment variables aren't fully configured.`
+
+**Solution:** Set the required environment variables **before** your application starts.
+
+For a service principal with client secret:
+
+```bash
+export AZURE_TENANT_ID="<your-tenant-id>"
+export AZURE_CLIENT_ID="<your-client-id>"
+export AZURE_CLIENT_SECRET="<your-client-secret>"
+```
+
+For a service principal with certificate:
+
+```bash
+export AZURE_TENANT_ID="<your-tenant-id>"
+export AZURE_CLIENT_ID="<your-client-id>"
+export AZURE_CLIENT_CERTIFICATE_PATH="/path/to/cert.pem"
+# Optional:
+export AZURE_CLIENT_CERTIFICATE_PASSWORD="<cert-password>"
+```
+
+</Accordion>
+
+<Accordion title="ClientSecretCredential — AADSTS error codes">
+
+| Error code | Cause | Fix |
+|---|---|---|
+| `AADSTS7000215` | Invalid client secret | Create a new client secret in the Azure portal |
+| `AADSTS7000222` | Expired client secret | Create a new client secret in the Azure portal |
+| `AADSTS700016` | App not found in tenant | Verify `client_id` and `tenant_id` are correct for your app registration |
+
+</Accordion>
+
+<Accordion title="CertificateCredential — invalid signature or app not found">
+
+| Error code | Cause | Fix |
+|---|---|---|
+| `AADSTS700027` | Invalid certificate signature | Upload the certificate to your app registration in the Azure portal |
+| `AADSTS700016` | App not found in tenant | Verify `client_id` and `tenant_id` |
+
+</Accordion>
+
+<Accordion title="ManagedIdentityCredential — VM or App Service">
+
+**Azure Virtual Machine:**
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| "The requested identity hasn't been assigned to this resource" | User-assigned identity not assigned to VM | Verify the `client_id` matches the assigned identity |
+| "The request failed due to a gateway error" | Proxy intercepting IMDS requests | Disable proxies for `http://169.254.169.254/` |
+| No response from managed identity endpoint | IMDS unreachable or identity not configured | Enable managed identity on the VM and verify IMDS is reachable |
+
+Verify IMDS is reachable on the VM (do not share the output):
+
+```bash
+curl 'http://169.254.169.254/metadata/identity/oauth2/token?resource=https://management.core.windows.net&api-version=2018-02-01' -H "Metadata: true"
+```
+
+**Azure App Service / Functions:**
+
+If `ManagedIdentityCredential authentication unavailable` is raised, the App Service environment variables (`IDENTITY_ENDPOINT`, `IDENTITY_HEADER`) are missing. Enable managed identity on the App Service resource in the Azure portal.
+
+</Accordion>
+
+<Accordion title="AzureCliCredential — CLI not installed or not logged in">
+
+| Error | Fix |
+|---|---|
+| "Azure CLI not installed" | Install the Azure CLI and ensure it is on `PATH` |
+| "Please run 'az login'" | Run `az login` and verify with `az account show` |
+| Subscription name contains invalid characters | Use the subscription ID: `az account show --name "..." --query "id"` |
+
+Verify the CLI can obtain tokens:
+
+```bash
+az account show
+az account get-access-token --output json --resource https://management.core.windows.net
+```
+
+</Accordion>
+
+<Accordion title="AzureDeveloperCliCredential — azd not installed or not logged in">
+
+| Error | Fix |
+|---|---|
+| "Azure Developer CLI could not be found" | Install `azd` and ensure it is on `PATH` |
+| "Please run 'azd auth login'" | Run `azd auth login` |
+
+Verify the token:
+
+```bash
+# azd >= 1.23.0
+azd auth status
+azd auth token --output json --scope https://management.core.windows.net/.default
+```
+
+</Accordion>
+
+<Accordion title="WorkloadIdentityCredential — Kubernetes / AKS">
+
+**Symptom:** `CredentialUnavailableError: The workload options are not fully configured`
+
+Ensure all three of the following are set (via keyword args or environment variables):
+
+```bash
+export AZURE_CLIENT_ID="<workload-client-id>"
+export AZURE_TENANT_ID="<tenant-id>"
+export AZURE_FEDERATED_TOKEN_FILE="/var/run/secrets/azure/tokens/azure-identity-token"
+export AZURE_AUTHORITY_HOST="https://login.microsoftonline.com"
+```
+
+For AKS identity binding mode (`AADSTS700211` / `AADSTS700212`), use `WorkloadIdentityCredential` directly with `enable_azure_proxy=True` rather than through `DefaultAzureCredential`.
+
+</Accordion>
+
+<Accordion title="Multi-tenant authentication — token for wrong tenant">
+
+**Symptom:** `ClientAuthenticationError: The current credential is not configured to acquire tokens for tenant <id>`
+
+**Solution:** Allow additional tenants when constructing the credential:
+
+```python
+from azure.identity import DefaultAzureCredential
+
+# Allow a specific additional tenant
+credential = DefaultAzureCredential(
+    additionally_allowed_tenants=["<tenant-id>"]
+)
+
+# Allow any tenant
+credential = DefaultAzureCredential(
+    additionally_allowed_tenants=["*"]
+)
+```
+
+</Accordion>
+
+</AccordionGroup>
+
+---
+
+## HTTP errors
+
+<AccordionGroup>
+
+<Accordion title="401 Unauthorized">
+
+The request was sent but the service rejected the token. Common causes:
+
+- The credential authenticated the wrong identity (see [DefaultAzureCredential — wrong account](#) above).
+- The token scope does not match the resource. Verify the `credential_scopes` constructor argument if you set it explicitly.
+- Clock skew: if the machine clock is significantly off, tokens may be considered expired. Sync system time.
+
+</Accordion>
+
+<Accordion title="403 Forbidden">
+
+Authentication succeeded but the principal lacks the required permission.
+
+- Check the RBAC role assignments for your identity on the resource in the Azure portal.
+- For Key Vault, verify the access policy or RBAC role (`Key Vault Secrets User`, etc.) grants the required actions.
+- For Storage, verify the `Storage Blob Data Reader`/`Contributor` role is assigned at the right scope.
+
+</Accordion>
+
+<Accordion title="404 Not Found">
+
+The resource does not exist at the requested URL. Verify:
+
+- The resource name, container name, blob name, or secret name is spelled correctly.
+- The resource was created in the correct subscription and region.
+- The endpoint URL is correct (e.g., `https://<account>.blob.core.windows.net`).
+
+</Accordion>
+
+<Accordion title="409 Conflict">
+
+A resource with the same name already exists, or a concurrent operation is in progress. Common in Storage when creating a container that already exists.
+
+```python
+from azure.core.exceptions import ResourceExistsError
+
+try:
+    container_client.create_container()
+except ResourceExistsError:
+    pass  # Container already exists — safe to continue
+```
+
+</Accordion>
+
+<Accordion title="429 Too Many Requests (rate limit)">
+
+The service is throttling requests. The SDK automatically retries with exponential backoff by default. If retries are exhausted, `HttpResponseError` is raised with status code 429.
+
+To increase retry count or configure retry delay:
+
+```python
+from azure.core.pipeline.policies import RetryPolicy
+from azure.storage.blob import BlobServiceClient
+
+retry_policy = RetryPolicy(retry_total=5, retry_backoff_factor=2)
+client = BlobServiceClient(
+    account_url,
+    credential=credential,
+    retry_policy=retry_policy
+)
+```
+
+</Accordion>
+
+<Accordion title="503 Service Unavailable">
+
+The service is temporarily unavailable. The SDK retries automatically. If the issue persists, check the [Azure Service Health dashboard](https://status.azure.com/).
+
+</Accordion>
+
+</AccordionGroup>
+
+---
+
+## Connection errors
+
+<AccordionGroup>
+
+<Accordion title="ServiceRequestError — network connectivity">
+
+`ServiceRequestError` wraps low-level transport errors (DNS resolution failures, TCP connection refused, etc.).
+
+- Verify the endpoint URL is correct and the service exists in your subscription.
+- Check firewall rules, NSG rules, and private endpoint configuration.
+- Test basic connectivity: `curl -v https://<account>.blob.core.windows.net/`.
+
+</Accordion>
+
+<Accordion title="Request timeouts">
+
+The default transport timeout is 100 seconds for connections and reads. Increase it for large uploads/downloads:
+
+```python
+from azure.storage.blob import BlobServiceClient
+
+client = BlobServiceClient(
+    account_url,
+    credential=credential,
+    connection_timeout=30,   # seconds to establish connection
+    read_timeout=300         # seconds to wait for data
+)
+```
+
+</Accordion>
+
+</AccordionGroup>
+
+---
+
+## Proxy configuration
+
+The SDK respects the standard `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY` environment variables:
+
+```bash
+export HTTP_PROXY=http://proxy.example.com:8080
+export HTTPS_PROXY=http://proxy.example.com:8080
+export NO_PROXY=localhost,127.0.0.1,.internal.corp
+```
+
+To ignore environment proxy settings for a specific client, create the transport explicitly:
+
+```python
+from azure.core.pipeline.transport import RequestsTransport
+from azure.storage.blob import BlobServiceClient
+
+transport = RequestsTransport(use_env_settings=False)
+client = BlobServiceClient(account_url, credential=credential, transport=transport)
+```
+
+<Warning>
+  Proxies intercept IMDS requests on Azure VMs and break `ManagedIdentityCredential`. Add `169.254.169.254` to `NO_PROXY` on VMs that use managed identity.
+</Warning>
+
+---
+
+## SSL certificate errors
+
+If your environment uses a custom CA or a corporate TLS inspection proxy, the SDK may raise `ssl.SSLCertVerificationError`. Pass the path to your CA bundle:
+
+```python
+from azure.storage.blob import BlobServiceClient
+from azure.core.pipeline.transport import RequestsTransport
+import requests
+
+session = requests.Session()
+session.verify = "/path/to/ca-bundle.crt"
+
+transport = RequestsTransport(session=session)
+client = BlobServiceClient(account_url, credential=credential, transport=transport)
+```
+
+---
+
+## Continuation token compatibility
+
+**Symptom:**
+
+```
+ValueError: This continuation token is not compatible with this version of azure-core.
+It may have been generated by a previous version.
+```
+
+**Cause:** Starting with `azure-core` 1.38.0, the continuation token format changed. Tokens generated by older versions are incompatible.
+
+**Solution:**
+
+- Old tokens cannot be migrated. Start a new paging operation from the beginning.
+- To check the status of a long-running operation started with an old token, use the Azure portal or Azure CLI.
+- Pin all packages to the same major `azure-core` version within an application to avoid cross-version tokens.
+
+---
+
+## Key Vault errors
+
+<AccordionGroup>
+
+<Accordion title="403 on Key Vault — missing RBAC role or access policy">
+
+Ensure your identity has been assigned the appropriate role:
+
+- **Secrets:** `Key Vault Secrets User` (read) or `Key Vault Secrets Officer` (read/write)
+- **Keys:** `Key Vault Crypto User` (use) or `Key Vault Crypto Officer` (manage)
+- **Certificates:** `Key Vault Certificates User` (read) or `Key Vault Certificate Officer` (manage)
+
+If the vault uses the legacy **access policy** model rather than RBAC, add an access policy for your identity in the Azure portal.
+
+</Accordion>
+
+<Accordion title="Secret or key not found (404)">
+
+- Verify the secret/key/certificate name is correct (names are case-insensitive but must match exactly).
+- Deleted secrets are soft-deleted and inaccessible without recovery. Recover or purge the secret before recreating it.
+
+```python
+from azure.keyvault.secrets import SecretClient
+from azure.core.exceptions import ResourceNotFoundError
+
+try:
+    secret = client.get_secret("my-secret")
+except ResourceNotFoundError:
+    print("Secret not found — it may have been deleted")
+```
+
+</Accordion>
+
+</AccordionGroup>
+
+---
+
+## Storage errors
+
+<AccordionGroup>
+
+<Accordion title="AuthorizationFailure — account key vs identity">
+
+If you switch from account key authentication to `azure-identity`, ensure the managed identity or service principal has the `Storage Blob Data Contributor` (or appropriate) role on the storage account or container.
+
+Account key authentication bypasses RBAC. Identity-based authentication requires explicit role assignments.
+
+</Accordion>
+
+<Accordion title="BlobNotFound / ContainerNotFound (404)">
+
+- Container and blob names are case-sensitive in the REST API.
+- Verify the container exists before trying to access blobs inside it.
+
+```python
+if not container_client.exists():
+    container_client.create_container()
+```
+
+</Accordion>
+
+<Accordion title="LeaseAlreadyPresent / LeaseIdMissing (409 / 412)">
+
+A lease is held on the container or blob. Either wait for the lease to expire or acquire and release it explicitly using `BlobLeaseClient`.
+
+</Accordion>
+
+</AccordionGroup>
+
+---
+
+## Get more help
+
+- File an issue on [GitHub](https://github.com/Azure/azure-sdk-for-python/issues)
+- Search [Stack Overflow](https://stackoverflow.com/questions/tagged/azure+python) with tags `azure` and `python`
+- See the [SUPPORT.md](https://github.com/Azure/azure-sdk-for-python/blob/main/SUPPORT.md) file in the repository

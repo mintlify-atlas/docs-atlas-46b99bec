@@ -1,0 +1,80 @@
+---
+title: "Introduction"
+description: "An overview of the Azure SDK for Python, its library types, package naming conventions, and supported Python versions."
+---
+
+The Azure SDK for Python is a collection of libraries that makes it easier to use Azure services from Python applications. Each library corresponds to a specific Azure service or set of services, so you only install what you need.
+
+Libraries are available on [PyPI](https://pypi.org/search/?q=azure) and developed in the open on [GitHub](https://github.com/Azure/azure-sdk-for-python).
+
+## Library types
+
+The SDK is split into two distinct categories of libraries.
+
+<CardGroup cols={2}>
+  <Card title="Client libraries" icon="plug">
+    Use client libraries to interact with existing Azure resources. For example, upload a blob to storage, send a message to an Event Hub, or read a secret from Key Vault.
+
+    Client library packages follow the naming convention `azure-*`, for example `azure-storage-blob` or `azure-eventhub`.
+  </Card>
+  <Card title="Management libraries" icon="sliders">
+    Use management libraries to provision and manage Azure resources themselves. For example, create a storage account, deploy a virtual machine, or configure a virtual network.
+
+    Management library packages follow the naming convention `azure-mgmt-*`, for example `azure-mgmt-compute` or `azure-mgmt-storage`.
+  </Card>
+</CardGroup>
+
+## Package naming conventions
+
+| Type | Prefix | Example |
+| --- | --- | --- |
+| Client | `azure-` | `azure-storage-blob`, `azure-eventhub`, `azure-keyvault-secrets` |
+| Management | `azure-mgmt-` | `azure-mgmt-compute`, `azure-mgmt-storage`, `azure-mgmt-network` |
+
+Client libraries allow you to use and consume existing resources and interact with them. Management libraries provision and manage Azure resources. A single service may have both a client library and a management library.
+
+## Python version support
+
+All Azure SDK for Python libraries require **Python 3.9 or later**. End-of-life Python versions are not supported. For details, see the [Azure SDK for Python version support policy](https://github.com/Azure/azure-sdk-for-python/wiki/Azure-SDKs-Python-version-support-policy).
+
+<Note>
+  If you need production-ready code, use stable (non-preview) library releases. Preview releases are labelled as such in their classifiers and changelogs.
+</Note>
+
+## Shared foundations
+
+All modern Azure SDK for Python client libraries are built on top of [azure-core](https://pypi.org/project/azure-core/), a shared foundation library that provides:
+
+- Consistent retry and error handling policies
+- HTTP pipeline with customizable middleware
+- Standardized authentication interfaces
+- Distributed tracing support
+- Logging that follows Python's standard `logging` module
+
+You typically do not need to install `azure-core` directly — it is installed automatically as a dependency of any client or management library you use.
+
+## Authentication
+
+All libraries support authentication via [azure-identity](https://pypi.org/project/azure-identity/), which provides Microsoft Entra ID (formerly Azure Active Directory) token-based authentication. The recommended credential for most scenarios is `DefaultAzureCredential`, which automatically selects an appropriate authentication method based on your environment.
+
+```python
+from azure.identity import DefaultAzureCredential
+from azure.storage.blob import BlobServiceClient
+
+credential = DefaultAzureCredential()
+client = BlobServiceClient(
+    account_url="https://<my-storage-account>.blob.core.windows.net",
+    credential=credential
+)
+```
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Upload and download your first blob with a working end-to-end example.
+  </Card>
+  <Card title="Installation" icon="download" href="/installation">
+    Install individual packages and set up a virtual environment.
+  </Card>
+</CardGroup>

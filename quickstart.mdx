@@ -1,80 +1,197 @@
 ---
 title: "Quickstart"
-description: "Start building awesome documentation in minutes"
+description: "Get started with the Azure SDK for Python by uploading, listing, and downloading blobs using azure-storage-blob and azure-identity."
 ---
 
-## Get started in three steps
+This quickstart walks through authenticating with Azure, creating a storage container, and performing basic blob operations using the Azure SDK for Python.
 
-Get your documentation site running locally and make your first customization.
+## Prerequisites
 
-### Step 1: Set up your local environment
+- Python 3.9 or later
+- An [Azure subscription](https://azure.microsoft.com/free/)
+- The [Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli) installed and signed in (`az login`)
 
-<AccordionGroup>
-  <Accordion icon="copy" title="Clone your docs locally">
-    During the onboarding process, you created a GitHub repository with your docs content if you didn't already have one. You can find a link to this repository in your [dashboard](https://dashboard.mintlify.com).
-    
-    To clone the repository locally so that you can make and preview changes to your docs, follow the [Cloning a repository](https://docs.github.com/en/repositories/creating-and-managing-repositories/cloning-a-repository) guide in the GitHub docs.
-  </Accordion>
-  <Accordion icon="rectangle-terminal" title="Start the preview server">
-    1. Install the Mintlify CLI: `npm i -g mint`
-    2. Navigate to your docs directory and run: `mint dev`
-    3. Open `http://localhost:3000` to see your docs live!
-    
-    <Tip>Your preview updates automatically as you edit files.</Tip>
-  </Accordion>
-</AccordionGroup>
+<Steps>
 
-### Step 2: Deploy your changes
+<Step title="Install the required packages">
 
-<AccordionGroup>
-  <Accordion icon="github" title="Install our GitHub app">
-    Install the Mintlify GitHub app from your [dashboard](https://dashboard.mintlify.com/settings/organization/github-app).
-    
-    Our GitHub app automatically deploys your changes to your docs site, so you don't need to manage deployments yourself.
-</Accordion>
-<Accordion icon="palette" title="Update your site name and colors">
-    For a first change, let's update the name and colors of your docs site.
+Install `azure-identity` for authentication and `azure-storage-blob` for blob operations:
 
-    1. Open `docs.json` in your editor.
-    2. Change the `"name"` field to your project name.
-    3. Update the `"colors"` to match your brand.
-    4. Save and see your changes instantly at `http://localhost:3000`.
+```bash
+pip install azure-identity azure-storage-blob
+```
 
-    <Tip>Try changing the primary color to see an immediate difference!</Tip>
-  </Accordion>
-</AccordionGroup>
+</Step>
 
-### Step 3: Go live
+<Step title="Create a storage account">
 
-<Accordion icon="rocket" title="Publish your docs">
-  1. Commit and push your changes.
-  2. Your docs will update and be live in moments!
-</Accordion>
+Use the Azure CLI to create a resource group and storage account. Replace the placeholder values with your own.
+
+```bash
+# Create a resource group
+az group create --name my-resource-group --location westus2
+
+# Create a storage account
+az storage account create \
+  -n mystorageaccountname \
+  -g my-resource-group
+```
+
+After creating the account, retrieve the blob service endpoint URL:
+
+```bash
+az storage account show \
+  -n mystorageaccountname \
+  -g my-resource-group \
+  --query "primaryEndpoints.blob"
+```
+
+<Note>
+  Storage account names must be globally unique across Azure, between 3 and 24 characters, and contain only lowercase letters and numbers.
+</Note>
+
+</Step>
+
+<Step title="Assign a role to your account">
+
+`DefaultAzureCredential` authenticates as the currently signed-in Azure CLI user when running locally. Grant your account the **Storage Blob Data Contributor** role so it can read and write blobs:
+
+```bash
+az role assignment create \
+  --role "Storage Blob Data Contributor" \
+  --assignee $(az ad signed-in-user show --query id -o tsv) \
+  --scope $(az storage account show \
+    -n mystorageaccountname \
+    -g my-resource-group \
+    --query id -o tsv)
+```
+
+</Step>
+
+<Step title="Authenticate with DefaultAzureCredential">
+
+`DefaultAzureCredential` simplifies authentication by automatically selecting a credential based on the current environment. When running locally it uses credentials from the Azure CLI, Visual Studio Code, or environment variables. When deployed to Azure it uses managed identity.
+
+```python
+from azure.identity import DefaultAzureCredential
+
+credential = DefaultAzureCredential()
+```
+
+</Step>
+
+<Step title="Create a BlobServiceClient">
+
+Create a `BlobServiceClient` using your storage account URL and the credential:
+
+```python
+from azure.identity import DefaultAzureCredential
+from azure.storage.blob import BlobServiceClient
+
+credential = DefaultAzureCredential()
+
+blob_service_client = BlobServiceClient(
+    account_url="https://mystorageaccountname.blob.core.windows.net",
+    credential=credential
+)
+```
+
+Then create a container client and a new container to hold your blobs:
+
+```python
+container_client = blob_service_client.get_container_client("mycontainer")
+container_client.create_container()
+```
+
+</Step>
+
+<Step title="Upload a blob">
+
+Get a `BlobClient` for the target blob and upload content from a local file:
+
+```python
+blob_client = container_client.get_blob_client("myblockblob")
+
+with open("SampleSource.txt", "rb") as data:
+    blob_client.upload_blob(data, blob_type="BlockBlob")
+```
+
+</Step>
+
+<Step title="List blobs">
+
+List all blobs in the container using `ContainerClient.list_blobs()`:
+
+```python
+blob_list = container_client.list_blobs()
+for blob in blob_list:
+    print(blob.name)
+```
+
+</Step>
+
+<Step title="Download a blob">
+
+Download the blob and write its contents to a local file:
+
+```python
+with open("BlockDestination.txt", "wb") as my_blob:
+    download_stream = blob_client.download_blob()
+    my_blob.write(download_stream.readall())
+```
+
+</Step>
+
+</Steps>
+
+## Complete example
+
+The following snippet combines all of the steps above into a single runnable script. Replace `mystorageaccountname` with your storage account name before running.
+
+```python
+from azure.identity import DefaultAzureCredential
+from azure.storage.blob import BlobServiceClient
+
+# Authenticate using the signed-in Azure CLI user (local development)
+credential = DefaultAzureCredential()
+
+# Create a BlobServiceClient
+blob_service_client = BlobServiceClient(
+    account_url="https://mystorageaccountname.blob.core.windows.net",
+    credential=credential
+)
+
+# Create a container
+container_client = blob_service_client.get_container_client("mycontainer")
+container_client.create_container()
+
+# Upload a blob
+blob_client = container_client.get_blob_client("myblockblob")
+with open("SampleSource.txt", "rb") as data:
+    blob_client.upload_blob(data, blob_type="BlockBlob")
+
+# List blobs in the container
+print("Blobs in container:")
+for blob in container_client.list_blobs():
+    print(f"  {blob.name}")
+
+# Download the blob
+with open("BlockDestination.txt", "wb") as my_blob:
+    download_stream = blob_client.download_blob()
+    my_blob.write(download_stream.readall())
+
+print("Download complete.")
+```
+
+## Clean up
+
+To avoid ongoing charges, delete the resource group and all resources within it:
+
+```bash
+az group delete --name my-resource-group --yes --no-wait
+```
 
 ## Next steps
 
-Now that you have your docs running, explore these key features:
-
-<CardGroup cols={2}>
-
-<Card title="Write Content" icon="pen-to-square" href="/essentials/markdown">
-  Learn MDX syntax and start writing your documentation.
-</Card>
-
-<Card title="Customize style" icon="palette" href="/essentials/settings">
-  Make your docs match your brand perfectly.
-</Card>
-
-<Card title="Add code examples" icon="square-code" href="/essentials/code">
-  Include syntax-highlighted code blocks.
-</Card>
-
-<Card title="API documentation" icon="code" href="/api-reference/introduction">
-  Auto-generate API docs from OpenAPI specs.
-</Card>
-
-</CardGroup>
-
-<Note>
-  **Need help?** See our [full documentation](https://mintlify.com/docs) or join our [community](https://mintlify.com/community).
-</Note>
+- Explore more [blob samples](https://github.com/Azure/azure-sdk-for-python/tree/main/sdk/storage/azure-storage-blob/samples) in the SDK repository, including `blob_samples_hello_world.py`, `blob_samples_authentication.py`, and `blob_samples_containers.py`.
+- Review the [installation guide](/installation) for a full list of available packages.

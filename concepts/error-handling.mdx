@@ -1,0 +1,278 @@
+---
+title: "Error handling"
+description: "Understand the Azure SDK exception hierarchy and how to handle errors from service requests, HTTP responses, and authentication failures."
+---
+
+All exceptions raised by Azure SDK clients inherit from a common base class, `AzureError`. The hierarchy branches based on whether an error occurred before sending a request, after receiving a response, or as a result of a specific HTTP status code.
+
+## Exception hierarchy
+
+```
+AzureError
+├── ServiceRequestError          # Request never sent
+│   └── ServiceRequestTimeoutError
+├── ServiceResponseError         # Response not understood / connection timed out
+│   └── ServiceResponseTimeoutError
+└── HttpResponseError            # Non-success HTTP status code received
+    ├── DecodeError
+    │   └── IncompleteReadError
+    ├── ResourceExistsError      # 4xx — resource already exists (e.g. 409)
+    ├── ResourceNotFoundError    # 404 or 412 (for update)
+    ├── ResourceModifiedError    # 4xx — typically 412 Conflict
+    ├── ResourceNotModifiedError # 304
+    ├── ClientAuthenticationError # 4xx — authentication failure
+    ├── TooManyRedirectsError    # Maximum redirects reached
+    └── ODataV4Error             # HttpResponseError with parsed OData v4 body
+```
+
+### AzureError
+
+The base class for every SDK error. Contains context from `sys.exc_info()` if raised inside an exception handler, and an optional `continuation_token` for resuming incomplete operations.
+
+```python
+class AzureError(Exception):
+    def __init__(self, message, *args, **kwargs):
+        self.inner_exception = kwargs.get("error")       # Wrapped original exception
+        self.exc_type, self.exc_value, self.exc_traceback = sys.exc_info()
+        self.message = str(message)
+        self.continuation_token = kwargs.get("continuation_token")
+        super().__init__(self.message, *args)
+```
+
+### ServiceRequestError
+
+The client failed to send the request at all — the service never received it. Safe to retry.
+
+```python
+class ServiceRequestError(AzureError):
+    """An error occurred while attempting to make a request to the service.
+    No request was sent."""
+```
+
+### ServiceResponseError
+
+The request was sent, but the client could not interpret the response (for example, a connection timeout during read). Because the server may have processed the request, retries should only be used for idempotent operations.
+
+```python
+class ServiceResponseError(AzureError):
+    """The request was sent, but the client failed to understand the response.
+    The connection may have timed out."""
+```
+
+### HttpResponseError
+
+A request was sent and a response was received, but the HTTP status code indicates failure. This is the most common error type you will encounter.
+
+```python
+class HttpResponseError(AzureError):
+    def __init__(self, message=None, response=None, **kwargs):
+        self.reason: Optional[str] = None
+        self.status_code: Optional[int] = None
+        self.response = response
+        if response:
+            self.reason = response.reason
+            self.status_code = response.status_code
+        # Attempt to parse an OData v4 error body from the response JSON
+        self.error: Optional[ODataV4Format] = self._parse_odata_body(ODataV4Format, response)
+        ...
+```
+
+Key attributes:
+
+| Attribute | Type | Description |
+|-----------|------|-------------|
+| `status_code` | `int` | The HTTP status code |
+| `reason` | `str` | The HTTP reason phrase (e.g. `"Not Found"`) |
+| `response` | `HttpResponse` | The raw response object |
+| `error` | `ODataV4Format \| None` | Parsed OData v4 error body, if present |
+| `message` | `str` | The error message string |
+| `continuation_token` | `str \| None` | Token to resume the operation if interrupted |
+
+### ODataV4Format
+
+When a service returns a JSON error body in OData v4 format, `HttpResponseError` automatically parses it into an `ODataV4Format` object available as `exc.error`.
+
+```python
+class ODataV4Format:
+    code: Optional[str]          # Service-defined error sub-code
+    message: Optional[str]       # Human-readable error description
+    target: Optional[str]        # Property or field that caused the error
+    details: List[ODataV4Format] # Nested error details
+    innererror: dict             # Service-defined debug info
+```
+
+### Specific HTTP error classes
+
+These classes inherit from `HttpResponseError` and are raised by individual service SDKs (not by `azure-core` directly):
+
+| Exception | Typical status codes | When to use |
+|-----------|---------------------|-------------|
+| `ResourceNotFoundError` | 404, 412 (on update) | The resource does not exist |
+| `ResourceExistsError` | 4xx (e.g. 409) | The resource already exists |
+| `ResourceModifiedError` | 412 Conflict | Optimistic concurrency failure |
+| `ResourceNotModifiedError` | 304 | Conditional request; resource unchanged |
+| `ClientAuthenticationError` | 4xx | Authentication or authorization failure |
+| `TooManyRedirectsError` | — | Redirect limit exceeded |
+
+## Handling errors
+
+### Basic pattern
+
+```python
+from azure.core.exceptions import (
+    HttpResponseError,
+    ResourceNotFoundError,
+    ClientAuthenticationError,
+    ServiceRequestError,
+    ServiceResponseError,
+)
+
+try:
+    blob = client.download_blob("my-container", "my-blob.txt")
+except ResourceNotFoundError as e:
+    print(f"Blob not found: {e.status_code} {e.reason}")
+except ClientAuthenticationError as e:
+    print(f"Authentication failed: {e.message}")
+except HttpResponseError as e:
+    print(f"Service returned an error: {e.status_code} {e.reason}")
+    if e.error:
+        # OData v4 error details are available
+        print(f"  Error code: {e.error.code}")
+        print(f"  Error message: {e.error.message}")
+        for detail in e.error.details:
+            print(f"  Detail: [{detail.code}] {detail.message}")
+except ServiceRequestError as e:
+    print(f"Failed to connect: {e.message}")
+except ServiceResponseError as e:
+    print(f"Response error (connection timed out?): {e.message}")
+```
+
+### Checking status codes
+
+When you need to handle multiple specific status codes, use `status_code` directly:
+
+```python
+from azure.core.exceptions import HttpResponseError
+
+try:
+    result = client.create_resource(name="my-resource", body=data)
+except HttpResponseError as e:
+    if e.status_code == 409:
+        # Already exists — use the existing resource instead
+        result = client.get_resource(name="my-resource")
+    elif e.status_code == 429:
+        # Rate limited — read the Retry-After header
+        retry_after = e.response.headers.get("Retry-After", "60")
+        print(f"Rate limited. Retry after {retry_after} seconds.")
+        raise
+    else:
+        raise
+```
+
+### Reading OData error details
+
+Services that implement OData return structured error information:
+
+```python
+from azure.core.exceptions import HttpResponseError
+
+try:
+    result = client.submit_job(job_id="job-1", body=payload)
+except HttpResponseError as e:
+    if e.error:
+        print(f"Code:    {e.error.code}")
+        print(f"Message: {e.error.message}")
+        if e.error.target:
+            print(f"Target:  {e.error.target}")
+        for detail in e.error.details:
+            print(f"  [{detail.code}] {detail.message}")
+        if e.error.innererror:
+            import json
+            print(f"Inner error: {json.dumps(e.error.innererror, indent=2)}")
+    else:
+        # Plain HTTP error without OData body
+        print(f"HTTP {e.status_code}: {e.reason}")
+        if e.response:
+            print(f"Body: {e.response.text()}")
+```
+
+### Continuation tokens
+
+Long-running operations (like paged list operations) may fail mid-way. `AzureError` carries a `continuation_token` so you can resume from the point of failure:
+
+```python
+from azure.core.exceptions import AzureError
+
+continuation_token = None
+try:
+    pages = client.list_items(max_results=100).by_page()
+    for page in pages:
+        for item in page:
+            process(item)
+        # Save the token after each page in case we need to resume
+        continuation_token = pages.continuation_token
+except AzureError as e:
+    if e.continuation_token:
+        # Resume from where we left off
+        saved_token = e.continuation_token
+        print(f"Interrupted. Resume with token: {saved_token}")
+    raise
+```
+
+To resume:
+
+```python
+pages = client.list_items(max_results=100).by_page(
+    continuation_token=saved_token
+)
+for page in pages:
+    for item in page:
+        process(item)
+```
+
+### Using map_error for SDK-style error mapping
+
+Inside SDK client code, `map_error` maps HTTP status codes to specific exception types:
+
+```python
+from azure.core.exceptions import (
+    HttpResponseError,
+    ResourceNotFoundError,
+    ResourceExistsError,
+    map_error,
+)
+
+error_map = {
+    404: ResourceNotFoundError,
+    409: ResourceExistsError,
+}
+
+try:
+    response = pipeline.run(request)
+    if response.http_response.status_code not in (200, 201):
+        map_error(response.http_response.status_code, response.http_response, error_map)
+        raise HttpResponseError(response=response.http_response)
+except HttpResponseError:
+    raise
+```
+
+### TooManyRedirectsError
+
+This exception carries the full redirect history, which can help diagnose redirect loops:
+
+```python
+from azure.core.exceptions import TooManyRedirectsError
+
+try:
+    response = client.get_resource("my-id")
+except TooManyRedirectsError as e:
+    print(f"Redirect loop detected. History:")
+    for entry in e.history:
+        print(f"  {entry.http_request.method} {entry.http_request.url}")
+        if entry.http_response:
+            print(f"    -> {entry.http_response.status_code} {entry.http_response.headers.get('Location', '')}")
+```
+
+<Warning>
+`ResourceExistsError`, `ResourceModifiedError`, `ResourceNotModifiedError`, and `ClientAuthenticationError` are not raised by `azure-core` directly. They are raised by individual service SDKs. When catching them, also catch `HttpResponseError` as a fallback.
+</Warning>

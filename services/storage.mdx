@@ -1,0 +1,351 @@
+---
+title: "Azure Storage"
+description: "Use the Azure Storage SDK for Python to work with Blob Storage, Queue Storage, File Share, and Data Lake Storage Gen2."
+---
+
+Azure Storage is Microsoft's cloud storage solution for modern data storage scenarios. The Python SDK provides client libraries for four storage services.
+
+<CardGroup cols={2}>
+  <Card title="Blob Storage" icon="box-archive">
+    Object storage for unstructured data—images, documents, video, and binary files up to ~4.75 TiB.
+  </Card>
+  <Card title="Queue Storage" icon="list">
+    Reliable message queuing for asynchronous workloads and distributed application communication.
+  </Card>
+  <Card title="File Share" icon="folder">
+    Fully managed cloud file shares accessible via the SMB and NFS protocols.
+  </Card>
+  <Card title="Data Lake Storage Gen2" icon="database">
+    Hierarchical namespace for analytics workloads built on top of Blob Storage.
+  </Card>
+</CardGroup>
+
+## Installation
+
+<Steps>
+  <Step title="Install the Blob Storage package">
+    ```bash
+    pip install azure-storage-blob
+    ```
+  </Step>
+  <Step title="Install additional packages as needed">
+    ```bash
+    pip install azure-storage-queue
+    pip install azure-storage-file-share
+    pip install azure-storage-file-datalake
+    ```
+  </Step>
+  <Step title="Install azure-identity for credential-based authentication">
+    ```bash
+    pip install azure-identity
+    ```
+  </Step>
+</Steps>
+
+## Blob Storage
+
+### Client hierarchy
+
+The Blob Storage library exposes three client types, each representing a different level of the resource hierarchy:
+
+| Client | Scope | Key operations |
+|---|---|---|
+| `BlobServiceClient` | Storage account | List/create/delete containers, get account properties |
+| `ContainerClient` | Container | Create/delete container, list/upload/delete blobs |
+| `BlobClient` | Individual blob | Upload, download, delete, snapshot |
+
+### Creating clients
+
+<CodeGroup>
+
+```python DefaultAzureCredential
+from azure.identity import DefaultAzureCredential
+from azure.storage.blob import BlobServiceClient
+
+credential = DefaultAzureCredential()
+
+blob_service_client = BlobServiceClient(
+    account_url="https://<my_account_name>.blob.core.windows.net",
+    credential=credential
+)
+```
+
+```python Connection string
+from azure.storage.blob import BlobServiceClient
+
+connection_string = "DefaultEndpointsProtocol=https;AccountName=xxxx;AccountKey=xxxx;EndpointSuffix=core.windows.net"
+service = BlobServiceClient.from_connection_string(conn_str=connection_string)
+```
+
+```python Account key
+from azure.storage.blob import BlobServiceClient
+
+service = BlobServiceClient(
+    account_url="https://<my_account_name>.blob.core.windows.net",
+    credential="<account_access_key>"
+)
+```
+
+</CodeGroup>
+
+<Tip>
+Use `DefaultAzureCredential` for most scenarios. It automatically picks up credentials from environment variables, managed identities, the Azure CLI, and other sources without requiring code changes between environments.
+</Tip>
+
+To find your storage account's blob service URL, run:
+
+```bash
+az storage account show -n my-storage-account-name -g my-resource-group --query "primaryEndpoints.blob"
+```
+
+### Creating and deleting containers
+
+```python
+from azure.storage.blob import BlobServiceClient
+
+blob_service_client = BlobServiceClient.from_connection_string("<connection_string>")
+
+# Get a ContainerClient (container need not exist yet)
+container_client = blob_service_client.get_container_client("mycontainer")
+
+# Create the container
+container_client.create_container()
+
+# Delete the container
+container_client.delete_container()
+```
+
+You can also create a `ContainerClient` directly:
+
+```python
+from azure.storage.blob import ContainerClient
+
+container_client = ContainerClient.from_connection_string(
+    conn_str="<connection_string>",
+    container_name="mycontainer"
+)
+container_client.create_container()
+```
+
+### Listing containers and blobs
+
+```python
+from azure.storage.blob import BlobServiceClient
+
+blob_service_client = BlobServiceClient.from_connection_string("<connection_string>")
+
+# List all containers in the account
+for container in blob_service_client.list_containers():
+    print(container.name)
+
+# List all blobs in a container
+container_client = blob_service_client.get_container_client("mycontainer")
+for blob in container_client.list_blobs():
+    print(blob.name)
+```
+
+### Uploading blobs
+
+```python
+from azure.storage.blob import BlobClient
+
+blob = BlobClient.from_connection_string(
+    conn_str="<connection_string>",
+    container_name="mycontainer",
+    blob_name="my_blob"
+)
+
+with open("./SampleSource.txt", "rb") as data:
+    blob.upload_blob(data)
+```
+
+You can also upload from the `ContainerClient` or `BlobServiceClient`:
+
+```python
+from azure.storage.blob import BlobServiceClient
+
+blob_service_client = BlobServiceClient.from_connection_string("<connection_string>")
+container_client = blob_service_client.get_container_client("mycontainer")
+blob_client = container_client.get_blob_client("myblockblob")
+
+with open("./SampleSource.txt", "rb") as data:
+    blob_client.upload_blob(data, blob_type="BlockBlob")
+```
+
+<Note>
+Pass `overwrite=True` to `upload_blob` if you want to replace an existing blob. By default the call raises an error if the blob already exists.
+</Note>
+
+### Downloading blobs
+
+```python
+from azure.storage.blob import BlobClient
+
+blob = BlobClient.from_connection_string(
+    conn_str="<connection_string>",
+    container_name="mycontainer",
+    blob_name="my_blob"
+)
+
+with open("./BlockDestination.txt", "wb") as my_blob:
+    blob_data = blob.download_blob()
+    blob_data.readinto(my_blob)
+```
+
+To download the full content into memory:
+
+```python
+with open("./BlockDestination.txt", "wb") as my_blob:
+    download_stream = blob_client.download_blob()
+    my_blob.write(download_stream.readall())
+```
+
+### Blob types
+
+<AccordionGroup>
+  <Accordion title="Block blobs">
+    Store text and binary data up to approximately 4.75 TiB. Composed of individually managed blocks. Best for general-purpose object storage.
+  </Accordion>
+  <Accordion title="Append blobs">
+    Optimized for append operations. Ideal for logging data from virtual machines or other streaming scenarios.
+  </Accordion>
+  <Accordion title="Page blobs">
+    Store random-access files up to 8 TiB. Used for Azure virtual machine disks (VHD files).
+  </Accordion>
+</AccordionGroup>
+
+### SAS tokens
+
+Shared Access Signatures (SAS) grant limited, time-bound access to storage resources without exposing account keys.
+
+```python
+from datetime import datetime, timedelta
+from azure.storage.blob import BlobServiceClient, generate_account_sas, ResourceTypes, AccountSasPermissions
+
+sas_token = generate_account_sas(
+    account_name="<storage-account-name>",
+    account_key="<account-access-key>",
+    resource_types=ResourceTypes(service=True),
+    permission=AccountSasPermissions(read=True),
+    expiry=datetime.utcnow() + timedelta(hours=1)
+)
+
+blob_service_client = BlobServiceClient(
+    account_url="https://<my_account_name>.blob.core.windows.net",
+    credential=sas_token
+)
+```
+
+You can also generate SAS tokens scoped to a specific container or blob using `generate_container_sas` and `generate_blob_sas`.
+
+---
+
+## Queue Storage
+
+Azure Queue Storage stores large numbers of messages accessible via authenticated HTTP or HTTPS calls. A single message can be up to 64 KiB; a queue can hold millions of messages.
+
+### Creating a QueueClient
+
+```python
+from azure.storage.queue import QueueClient
+
+queue = QueueClient.from_connection_string(
+    conn_str="<connection_string>",
+    queue_name="myqueue"
+)
+queue.create_queue()
+```
+
+### Sending messages
+
+```python
+from azure.storage.queue import QueueClient
+
+queue = QueueClient.from_connection_string(conn_str="<connection_string>", queue_name="myqueue")
+queue.send_message("I'm using queues!")
+queue.send_message("This is my second message")
+```
+
+### Receiving and deleting messages
+
+```python
+from azure.storage.queue import QueueClient
+
+queue = QueueClient.from_connection_string(conn_str="<connection_string>", queue_name="myqueue")
+response = queue.receive_messages()
+
+for message in response:
+    print(message.content)
+    queue.delete_message(message)
+```
+
+<Note>
+`receive_messages` makes messages invisible to other consumers for a configurable visibility timeout (default: 30 seconds). You must explicitly call `delete_message` after processing to remove the message from the queue.
+</Note>
+
+### Receiving in batches
+
+```python
+response = queue.receive_messages(messages_per_page=10)
+
+for message_batch in response.by_page():
+    for message in message_batch:
+        print(message.content)
+        queue.delete_message(message)
+```
+
+---
+
+## Async usage
+
+All clients have async counterparts in the `.aio` submodule. Install an async transport such as `aiohttp` first:
+
+```bash
+pip install aiohttp
+```
+
+<CodeGroup>
+
+```python Async upload
+from azure.storage.blob.aio import BlobClient
+
+blob = BlobClient.from_connection_string(
+    conn_str="<connection_string>",
+    container_name="mycontainer",
+    blob_name="my_blob"
+)
+
+with open("./SampleSource.txt", "rb") as data:
+    await blob.upload_blob(data)
+```
+
+```python Async list blobs
+from azure.storage.blob.aio import ContainerClient
+
+container = ContainerClient.from_connection_string(
+    conn_str="<connection_string>",
+    container_name="mycontainer"
+)
+
+blob_list = []
+async for blob in container.list_blobs():
+    blob_list.append(blob)
+print(blob_list)
+```
+
+```python Async queue receive
+from azure.storage.queue.aio import QueueClient
+
+queue = QueueClient.from_connection_string(conn_str="<connection_string>", queue_name="myqueue")
+response = queue.receive_messages()
+
+async for message in response:
+    print(message.content)
+    await queue.delete_message(message)
+```
+
+</CodeGroup>
+
+<Warning>
+Async clients are context managers. Close them when done—either by calling `await client.close()` or by using them in an `async with` block.
+</Warning>

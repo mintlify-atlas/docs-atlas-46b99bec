@@ -1,0 +1,111 @@
+{
+  "projectType": "sdk-library",
+  "projectName": "Azure SDK for Python",
+  "projectDescription": "A comprehensive collection of Python client libraries for building applications that interact with Azure cloud services.",
+  "theme": "maple",
+  "primaryColor": "#94cb04",
+  "lightColor": "#545454",
+  "darkColor": null,
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "quickstart",
+              "installation"
+            ]
+          },
+          {
+            "group": "Authentication",
+            "pages": [
+              "authentication/overview",
+              "authentication/credential-chains",
+              "authentication/managed-identity"
+            ]
+          },
+          {
+            "group": "Core Concepts",
+            "pages": [
+              "concepts/pipeline",
+              "concepts/error-handling",
+              "concepts/pagination",
+              "concepts/async"
+            ]
+          },
+          {
+            "group": "Key Services",
+            "pages": [
+              "services/storage",
+              "services/key-vault",
+              "services/event-hubs",
+              "services/cosmos-db"
+            ]
+          },
+          {
+            "group": "Guides",
+            "pages": [
+              "guides/migration",
+              "guides/troubleshooting",
+              "guides/telemetry",
+              "guides/contributing"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "SDK Reference",
+        "groups": [
+          {
+            "group": "Core Libraries",
+            "pages": [
+              "reference/azure-core",
+              "reference/azure-identity",
+              "reference/azure-mgmt-core"
+            ]
+          },
+          {
+            "group": "Data & Storage",
+            "pages": [
+              "reference/azure-storage-blob",
+              "reference/azure-storage-queue",
+              "reference/azure-cosmos"
+            ]
+          },
+          {
+            "group": "Security & AI",
+            "pages": [
+              "reference/azure-keyvault",
+              "reference/azure-ai-openai",
+              "reference/azure-communication"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "Unified authentication via DefaultAzureCredential and azure-identity",
+    "HTTP pipeline with configurable policies (retry, logging, tracing)",
+    "Async-first design with both sync and async client variants",
+    "Comprehensive coverage of 200+ Azure services",
+    "Distributed tracing via OpenTelemetry integration",
+    "Consistent error handling with AzureError hierarchy",
+    "Management and client libraries for all major Azure services"
+  ],
+  "publicApiSurface": [
+    "azure-core: PipelineClient, AsyncPipelineClient, AzureError, HttpResponseError",
+    "azure-identity: DefaultAzureCredential, ManagedIdentityCredential, ClientSecretCredential, ChainedTokenCredential",
+    "azure-storage-blob: BlobServiceClient, ContainerClient, BlobClient",
+    "azure-keyvault-secrets: SecretClient",
+    "azure-keyvault-keys: KeyClient, CryptographyClient",
+    "azure-keyvault-certificates: CertificateClient",
+    "azure-eventhub: EventHubProducerClient, EventHubConsumerClient",
+    "azure-cosmos: CosmosClient, DatabaseProxy, ContainerProxy",
+    "azure-mgmt-*: Management clients for provisioning Azure resources",
+    "azure-ai-openai: AzureOpenAI (async and sync)"
+  ]
+}

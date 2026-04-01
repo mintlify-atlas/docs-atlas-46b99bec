@@ -1,0 +1,323 @@
+---
+title: "Async clients"
+description: "Use async Azure SDK clients with asyncio and aiohttp, including credential patterns, lifecycle management, and guidance on when to prefer async over sync."
+---
+
+Every Azure SDK package that supports async exposes its async client under a `.aio` submodule. The async clients are designed to be used with Python's `asyncio` event loop and, by default, use `aiohttp` as the HTTP transport.
+
+## Async client naming convention
+
+Async clients live in the `.aio` submodule of their package. The class name is typically the same as the sync client:
+
+```python
+# Synchronous client
+from azure.storage.blob import BlobServiceClient
+
+# Asynchronous client — same name, different module
+from azure.storage.blob.aio import BlobServiceClient
+```
+
+Both classes share the same public API surface. Methods on the async client are coroutines and must be awaited.
+
+## AioHttpTransport
+
+`AioHttpTransport` is the default transport for all async clients. It is not installed with `azure-core` — install `aiohttp` separately:
+
+```bash
+pip install aiohttp
+```
+
+`AsyncPipelineClient` uses `AioHttpTransport` automatically when no transport is specified:
+
+```python
+from azure.core import AsyncPipelineClient
+from azure.core.pipeline.transport import AioHttpTransport
+
+# AioHttpTransport is used by default
+client = AsyncPipelineClient(base_url="https://myservice.azure.com")
+
+# Explicit transport with custom settings
+transport = AioHttpTransport(
+    connection_timeout=30,       # Connect + read timeout in seconds
+    connection_verify=True,      # SSL certificate verification
+    connection_cert=None,        # Client certificate (path or (cert, key) tuple)
+    connection_data_block_size=4096,
+)
+client = AsyncPipelineClient(
+    base_url="https://myservice.azure.com",
+    transport=transport,
+)
+```
+
+For alternative async runtimes, `azure-core` also provides:
+
+| Transport | Description |
+|-----------|-------------|
+| `AsyncioRequestsTransport` | Synchronous `requests` library wrapped in `asyncio` |
+| `TrioRequestsTransport` | Synchronous `requests` library wrapped in `trio` |
+| `AioHttpTransport` | Fully async `aiohttp` implementation (recommended) |
+
+## AsyncPipelineClient
+
+`AsyncPipelineClient` is the async counterpart to `PipelineClient`. It builds an `AsyncPipeline` with the same default policies as the sync client.
+
+```python
+from azure.core import AsyncPipelineClient
+from azure.core.rest import HttpRequest
+from azure.core.pipeline.policies import (
+    UserAgentPolicy,
+    HeadersPolicy,
+    AsyncRetryPolicy,
+    BearerTokenCredentialPolicy,
+    ContentDecodePolicy,
+    NetworkTraceLoggingPolicy,
+)
+
+class MyAsyncServiceClient:
+    def __init__(self, credential, **kwargs):
+        self._client = AsyncPipelineClient(
+            base_url="https://myservice.azure.com",
+            per_call_policies=[UserAgentPolicy("my-service/1.0")],
+        )
+
+    async def get_resource(self, resource_id: str, **kwargs):
+        request = HttpRequest("GET", f"/resources/{resource_id}")
+        response = await self._client.send_request(request, **kwargs)
+        response.raise_for_status()
+        return response.json()
+
+    async def close(self):
+        await self._client.close()
+```
+
+### Default policy order in AsyncPipelineClient
+
+When no explicit `policies` list is provided, `AsyncPipelineClient` builds the following chain (from `_pipeline_client_async.py`):
+
+1. `RequestIdPolicy`
+2. `HeadersPolicy`
+3. `UserAgentPolicy`
+4. `ProxyPolicy`
+5. `ContentDecodePolicy`
+6. _(per\_call\_policies inserted here)_
+7. `RedirectPolicy`
+8. `AsyncRetryPolicy`
+9. `authentication_policy`
+10. `CustomHookPolicy`
+11. _(per\_retry\_policies inserted here)_
+12. `NetworkTraceLoggingPolicy`
+13. `DistributedTracingPolicy`
+14. `SensitiveHeaderCleanupPolicy`
+15. `HttpLoggingPolicy`
+16. `AioHttpTransport` (transport)
+
+## Async credential usage
+
+Async clients use `AsyncTokenCredential` or `AsyncSupportsTokenInfo` from `azure.core.credentials_async`. From the source:
+
+```python
+class AsyncTokenCredential(Protocol, AsyncContextManager["AsyncTokenCredential"]):
+    """Protocol for classes able to provide OAuth tokens."""
+
+    async def get_token(
+        self,
+        *scopes: str,
+        claims: Optional[str] = None,
+        tenant_id: Optional[str] = None,
+        enable_cae: bool = False,
+        **kwargs: Any,
+    ) -> AccessToken: ...
+
+    async def close(self) -> None: ...
+
+    async def __aexit__(self, exc_type, exc_value, traceback) -> None: ...
+```
+
+The `AsyncSupportsTokenInfo` protocol provides additional token metadata:
+
+```python
+class AsyncSupportsTokenInfo(Protocol, AsyncContextManager["AsyncSupportsTokenInfo"]):
+    async def get_token_info(
+        self,
+        *scopes: str,
+        options: Optional[TokenRequestOptions] = None,
+    ) -> AccessTokenInfo: ...
+
+    async def close(self) -> None: ...
+```
+
+In practice, you use credentials from `azure-identity`, which implements both protocols:
+
+```python
+import asyncio
+from azure.identity.aio import DefaultAzureCredential
+from azure.storage.blob.aio import BlobServiceClient
+
+async def main():
+    credential = DefaultAzureCredential()
+    client = BlobServiceClient(
+        account_url="https://myaccount.blob.core.windows.net",
+        credential=credential,
+    )
+    # ... use client
+    await client.close()
+    await credential.close()
+
+asyncio.run(main())
+```
+
+## Event loop management with asyncio.run()
+
+Python 3.7+ includes `asyncio.run()`, which creates a new event loop, runs the coroutine to completion, and closes the loop. This is the recommended entry point for async programs:
+
+```python
+import asyncio
+
+async def main():
+    async with DefaultAzureCredential() as credential:
+        async with BlobServiceClient(
+            account_url="https://myaccount.blob.core.windows.net",
+            credential=credential,
+        ) as client:
+            blob = client.get_blob_client("my-container", "my-blob.txt")
+            data = await blob.download_blob()
+            content = await data.readall()
+            print(content)
+
+asyncio.run(main())
+```
+
+<Warning>
+Do not call `asyncio.run()` inside an already-running event loop (for example, in Jupyter notebooks or some web frameworks). In those environments, use `await` directly or a library like `nest_asyncio`.
+</Warning>
+
+For frameworks that manage their own event loop (FastAPI, aiohttp web servers), simply define your route handlers as `async def` functions — no explicit event loop management is needed:
+
+```python
+from fastapi import FastAPI
+from azure.storage.blob.aio import BlobServiceClient
+from azure.identity.aio import DefaultAzureCredential
+
+app = FastAPI()
+credential = DefaultAzureCredential()
+blob_client = BlobServiceClient(
+    account_url="https://myaccount.blob.core.windows.net",
+    credential=credential,
+)
+
+@app.get("/blobs/{name}")
+async def get_blob(name: str):
+    blob = blob_client.get_blob_client("my-container", name)
+    downloader = await blob.download_blob()
+    return await downloader.readall()
+
+@app.on_event("shutdown")
+async def shutdown():
+    await blob_client.close()
+    await credential.close()
+```
+
+## Closing async clients properly
+
+Async clients hold resources (connection pools, open HTTP sessions) that must be explicitly released. There are two equivalent patterns:
+
+### async with (recommended)
+
+The `async with` statement calls `__aexit__` automatically even if an exception is raised:
+
+```python
+async def download_file():
+    async with DefaultAzureCredential() as credential:
+        async with BlobServiceClient(
+            account_url="https://myaccount.blob.core.windows.net",
+            credential=credential,
+        ) as client:
+            blob = client.get_blob_client("my-container", "file.txt")
+            downloader = await blob.download_blob()
+            return await downloader.readall()
+```
+
+### await client.close()
+
+If you construct a client outside a `with` block (for example, at module level for a long-lived application), call `close()` explicitly when shutting down:
+
+```python
+credential = DefaultAzureCredential()
+client = BlobServiceClient(
+    account_url="https://myaccount.blob.core.windows.net",
+    credential=credential,
+)
+
+# ... use client throughout the application's lifetime
+
+# On shutdown:
+await client.close()
+await credential.close()
+```
+
+`AsyncPipelineClient.close()` delegates to `__aexit__` (from the source):
+
+```python
+async def close(self) -> None:
+    await self.__aexit__()
+```
+
+<Note>
+Failing to close an async client will leave the underlying `aiohttp.ClientSession` open. Python will emit a `ResourceWarning` and the session will eventually be garbage-collected, but this can cause issues in tests and long-running processes.
+</Note>
+
+## When to use async vs sync
+
+<CardGroup cols={2}>
+  <Card title="Use async when" icon="bolt">
+    - Your application already uses `asyncio` (FastAPI, aiohttp server, etc.)
+    - You make multiple concurrent Azure SDK calls and want to overlap I/O
+    - You need `asyncio.gather()` or `asyncio.wait()` to fan out requests
+  </Card>
+  <Card title="Use sync when" icon="code">
+    - Your application is a script, CLI tool, or synchronous web framework (Django, Flask)
+    - You make sequential Azure SDK calls with no concurrency requirement
+    - You want simpler code and are not bottlenecked by I/O wait time
+  </Card>
+</CardGroup>
+
+Mixing sync and async in the same codebase is possible but adds complexity. If you need to call an async function from synchronous code, use `asyncio.run()` (but only if no event loop is already running).
+
+## Complete async example
+
+```python
+import asyncio
+from azure.identity.aio import DefaultAzureCredential
+from azure.storage.blob.aio import BlobServiceClient
+from azure.core.exceptions import ResourceNotFoundError
+
+async def process_blobs(container_name: str):
+    async with DefaultAzureCredential() as credential:
+        async with BlobServiceClient(
+            account_url="https://myaccount.blob.core.windows.net",
+            credential=credential,
+        ) as service_client:
+            container = service_client.get_container_client(container_name)
+
+            # Fan out: download multiple blobs concurrently
+            blob_names = ["file1.txt", "file2.txt", "file3.txt"]
+
+            async def download(name: str) -> bytes:
+                try:
+                    blob = container.get_blob_client(name)
+                    downloader = await blob.download_blob()
+                    return await downloader.readall()
+                except ResourceNotFoundError:
+                    print(f"Blob {name} not found, skipping")
+                    return b""
+
+            results = await asyncio.gather(
+                *[download(name) for name in blob_names]
+            )
+
+            for name, content in zip(blob_names, results):
+                if content:
+                    print(f"{name}: {len(content)} bytes")
+
+asyncio.run(process_blobs("my-container"))
+```

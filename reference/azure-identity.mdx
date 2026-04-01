@@ -1,0 +1,705 @@
+---
+title: "azure-identity"
+description: "API reference for the azure-identity package — Microsoft Entra ID token-based credential classes for authenticating Azure SDK clients."
+---
+
+The `azure-identity` package provides Microsoft Entra ID (formerly Azure Active Directory) token-based authentication for all Azure SDK for Python clients. It implements the `TokenCredential` protocol from `azure-core` with a suite of credential classes covering every common authentication scenario.
+
+```bash
+pip install azure-identity
+```
+
+---
+
+## Choosing a credential
+
+<AccordionGroup>
+  <Accordion title="Developing locally">
+    Use `DefaultAzureCredential` for the simplest path. It will automatically try the Azure CLI, Azure Developer CLI, Azure PowerShell, and Visual Studio Code in sequence.
+
+    For tighter control over which credentials are tried, use `ChainedTokenCredential` to define a custom chain.
+  </Accordion>
+  <Accordion title="Deployed to Azure (App Service, AKS, VMs, etc.)">
+    Use `ManagedIdentityCredential` to authenticate via the resource's system-assigned or user-assigned managed identity — no secrets required.
+  </Accordion>
+  <Accordion title="CI/CD pipelines and automation">
+    Use `ClientSecretCredential` or `CertificateCredential` with a service principal, or `WorkloadIdentityCredential` when running in Azure Kubernetes Service.
+  </Accordion>
+  <Accordion title="Interactive user sign-in">
+    Use `InteractiveBrowserCredential` to open a browser for sign-in, or `DeviceCodeCredential` on devices without a browser.
+  </Accordion>
+</AccordionGroup>
+
+---
+
+## All exported names
+
+```python
+from azure.identity import (
+    # Chains
+    DefaultAzureCredential,
+    ChainedTokenCredential,
+
+    # Azure-hosted
+    EnvironmentCredential,
+    ManagedIdentityCredential,
+    WorkloadIdentityCredential,
+
+    # Service principals
+    ClientSecretCredential,
+    CertificateCredential,
+    ClientAssertionCredential,
+    AzurePipelinesCredential,
+
+    # Users
+    AuthorizationCodeCredential,
+    DeviceCodeCredential,
+    InteractiveBrowserCredential,
+    OnBehalfOfCredential,
+    UsernamePasswordCredential,
+    SharedTokenCacheCredential,
+
+    # Developer tools
+    AzureCliCredential,
+    AzurePowerShellCredential,
+    AzureDeveloperCliCredential,
+    VisualStudioCodeCredential,
+
+    # Exceptions
+    CredentialUnavailableError,
+    AuthenticationRequiredError,
+
+    # Utilities
+    AzureAuthorityHosts,
+    KnownAuthorities,
+    AuthenticationRecord,
+    TokenCachePersistenceOptions,
+    get_bearer_token_provider,
+)
+```
+
+---
+
+## Credential chains
+
+### `DefaultAzureCredential`
+
+The recommended starting point for most applications. It tries a series of credential sources in order, stopping at the first one that provides a token.
+
+**Authentication order:**
+
+1. `EnvironmentCredential` — service principal configured via environment variables
+2. `WorkloadIdentityCredential` — Azure Kubernetes workload identity (if env vars are set)
+3. `ManagedIdentityCredential` — Azure-hosted managed identity
+4. `SharedTokenCacheCredential` — Windows shared token cache (Windows only)
+5. `VisualStudioCodeCredential` — VS Code Azure Resources extension sign-in
+6. `AzureCliCredential` — `az login` session
+7. `AzurePowerShellCredential` — `Connect-AzAccount` session
+8. `AzureDeveloperCliCredential` — `azd auth login` session
+9. Brokered authentication (Windows/WSL, requires `azure-identity-broker`)
+
+```python
+from azure.identity import DefaultAzureCredential
+from azure.storage.blob import BlobServiceClient
+
+credential = DefaultAzureCredential()
+client = BlobServiceClient("https://myaccount.blob.core.windows.net", credential)
+```
+
+<Note>
+As of version 1.14.0, `DefaultAzureCredential` continues through all developer credentials even when one fails. This lets you try all available local credentials while maintaining predictable behavior in deployed environments.
+</Note>
+
+<ParamField path="authority" type="str">
+  Authority of a Microsoft Entra endpoint. Defaults to the Azure Public Cloud authority (`login.microsoftonline.com`). Use `AzureAuthorityHosts` for other clouds.
+</ParamField>
+
+<ParamField path="managed_identity_client_id" type="str">
+  Client ID of a user-assigned managed identity. Defaults to `AZURE_CLIENT_ID` env var. If unset, a system-assigned identity is used.
+</ParamField>
+
+<ParamField path="workload_identity_client_id" type="str">
+  Client ID of the identity assigned to the Kubernetes pod. Defaults to `AZURE_CLIENT_ID` env var.
+</ParamField>
+
+<ParamField path="workload_identity_tenant_id" type="str">
+  Preferred tenant for `WorkloadIdentityCredential`. Defaults to `AZURE_TENANT_ID` env var.
+</ParamField>
+
+<ParamField path="interactive_browser_tenant_id" type="str">
+  Tenant ID for `InteractiveBrowserCredential`. Defaults to `AZURE_TENANT_ID` env var.
+</ParamField>
+
+<ParamField path="shared_cache_username" type="str">
+  Preferred username for `SharedTokenCacheCredential`. Defaults to `AZURE_USERNAME` env var.
+</ParamField>
+
+<ParamField path="shared_cache_tenant_id" type="str">
+  Preferred tenant for `SharedTokenCacheCredential`. Defaults to `AZURE_TENANT_ID` env var.
+</ParamField>
+
+<ParamField path="process_timeout" type="int" default="10">
+  Timeout in seconds for credentials that run a subprocess (CLI credentials).
+</ParamField>
+
+**Exclude parameters** — set any to `True` to skip that credential in the chain:
+
+| Parameter | Default |
+|---|---|
+| `exclude_environment_credential` | `False` |
+| `exclude_workload_identity_credential` | `False` |
+| `exclude_managed_identity_credential` | `False` |
+| `exclude_shared_token_cache_credential` | `False` |
+| `exclude_visual_studio_code_credential` | `False` |
+| `exclude_cli_credential` | `False` |
+| `exclude_powershell_credential` | `False` |
+| `exclude_developer_cli_credential` | `False` |
+| `exclude_interactive_browser_credential` | `True` |
+| `exclude_broker_credential` | `False` |
+
+---
+
+### `ChainedTokenCredential`
+
+Defines a custom ordered chain of credentials. It tries each one in order and uses the first that succeeds.
+
+```python
+from azure.identity import ChainedTokenCredential, ManagedIdentityCredential, AzureCliCredential
+
+credential = ChainedTokenCredential(
+    ManagedIdentityCredential(),
+    AzureCliCredential(),
+)
+```
+
+<ParamField path="*credentials" type="TokenCredential" required>
+  One or more credential instances to try in order.
+</ParamField>
+
+When all credentials raise `CredentialUnavailableError`, `ChainedTokenCredential` raises a `ClientAuthenticationError` with a message that collects all individual errors.
+
+---
+
+## Azure-hosted credentials
+
+### `EnvironmentCredential`
+
+Authenticates a service principal using configuration from environment variables. Tries the following configurations in order:
+
+**Service principal with secret:**
+
+| Variable | Value |
+|---|---|
+| `AZURE_CLIENT_ID` | Application (client) ID |
+| `AZURE_TENANT_ID` | Directory (tenant) ID |
+| `AZURE_CLIENT_SECRET` | Client secret |
+
+**Service principal with certificate:**
+
+| Variable | Required | Value |
+|---|---|---|
+| `AZURE_CLIENT_ID` | Yes | Application (client) ID |
+| `AZURE_TENANT_ID` | Yes | Directory (tenant) ID |
+| `AZURE_CLIENT_CERTIFICATE_PATH` | Yes | Path to PEM or PKCS12 certificate file |
+| `AZURE_CLIENT_CERTIFICATE_PASSWORD` | No | Certificate password |
+| `AZURE_CLIENT_SEND_CERTIFICATE_CHAIN` | No | Set to `True` for SNI (Subject Name/Issuer) auth |
+
+```python
+from azure.identity import EnvironmentCredential
+
+# Reads credentials from the environment automatically
+credential = EnvironmentCredential()
+```
+
+Raises `CredentialUnavailableError` if the required environment variables are not set.
+
+---
+
+### `WorkloadIdentityCredential`
+
+Authenticates using Microsoft Entra Workload Identity on Azure Kubernetes Service. It reads a Kubernetes service account token from a file and exchanges it for an Entra ID access token.
+
+```python
+from azure.identity import WorkloadIdentityCredential
+
+credential = WorkloadIdentityCredential(
+    tenant_id="<tenant-id>",
+    client_id="<client-id>",
+    token_file_path="/var/run/secrets/tokens/sa-token",
+)
+```
+
+<ParamField path="tenant_id" type="str">
+  The Microsoft Entra tenant ID. Defaults to `AZURE_TENANT_ID` env var.
+</ParamField>
+
+<ParamField path="client_id" type="str">
+  The client ID of the app registration. Defaults to `AZURE_CLIENT_ID` env var.
+</ParamField>
+
+<ParamField path="token_file_path" type="str">
+  Path to the file containing the Kubernetes service account token. Defaults to `AZURE_FEDERATED_TOKEN_FILE` env var.
+</ParamField>
+
+---
+
+### `ManagedIdentityCredential`
+
+Authenticates using an Azure managed identity. Works in any Azure hosting environment that supports managed identities, including App Service, Azure Functions, AKS, Virtual Machines, and Arc.
+
+Defaults to the system-assigned identity. To use a user-assigned identity, specify `client_id` or `identity_config`.
+
+```python
+from azure.identity import ManagedIdentityCredential
+
+# System-assigned identity
+credential = ManagedIdentityCredential()
+
+# User-assigned identity by client ID
+credential = ManagedIdentityCredential(client_id="<user-assigned-client-id>")
+```
+
+<ParamField path="client_id" type="str">
+  The client ID of a user-assigned managed identity.
+</ParamField>
+
+<ParamField path="identity_config" type="Mapping[str, str]">
+  A mapping specifying a user-assigned identity by `object_id`, `resource_id`, or `client_id`. For example: `{"object_id": "..."}`. Cannot be combined with `client_id`.
+</ParamField>
+
+---
+
+## Service principal credentials
+
+### `ClientSecretCredential`
+
+Authenticates as a service principal using a client secret (password).
+
+```python
+from azure.identity import ClientSecretCredential
+
+credential = ClientSecretCredential(
+    tenant_id="<tenant-id>",
+    client_id="<client-id>",
+    client_secret="<client-secret>",
+)
+```
+
+<ParamField path="tenant_id" type="str" required>
+  The service principal's tenant ID (also called directory ID).
+</ParamField>
+
+<ParamField path="client_id" type="str" required>
+  The service principal's application (client) ID.
+</ParamField>
+
+<ParamField path="client_secret" type="str" required>
+  One of the service principal's client secrets.
+</ParamField>
+
+<ParamField path="authority" type="str">
+  Authority of a Microsoft Entra endpoint. Defaults to Azure Public Cloud.
+</ParamField>
+
+<ParamField path="additionally_allowed_tenants" type="list[str]">
+  Additional tenant IDs for which this credential may acquire tokens. Use `"*"` to allow any tenant.
+</ParamField>
+
+<ParamField path="disable_instance_discovery" type="bool" default="false">
+  Disables instance discovery and authority validation. Use only for private clouds or Azure Stack where the metadata endpoint is unreachable.
+</ParamField>
+
+<ParamField path="cache_persistence_options" type="TokenCachePersistenceOptions">
+  Configuration for persistent on-disk token caching. If unspecified, tokens are cached in memory only.
+</ParamField>
+
+---
+
+### `CertificateCredential`
+
+Authenticates as a service principal using an X.509 certificate. The certificate must have an RSA private key (RS256 signing).
+
+```python
+from azure.identity import CertificateCredential
+
+credential = CertificateCredential(
+    tenant_id="<tenant-id>",
+    client_id="<client-id>",
+    certificate_path="/path/to/cert.pem",
+)
+```
+
+<ParamField path="tenant_id" type="str" required>
+  The service principal's tenant ID.
+</ParamField>
+
+<ParamField path="client_id" type="str" required>
+  The service principal's client ID.
+</ParamField>
+
+<ParamField path="certificate_path" type="str">
+  Path to a PEM or PKCS12 certificate file that includes the private key. Required if `certificate_data` is not provided.
+</ParamField>
+
+<ParamField path="certificate_data" type="bytes">
+  Raw bytes of a PEM or PKCS12 certificate including the private key. Alternative to `certificate_path`.
+</ParamField>
+
+<ParamField path="password" type="str | bytes">
+  The certificate file password, if the certificate is password-protected.
+</ParamField>
+
+<ParamField path="send_certificate_chain" type="bool" default="false">
+  If `True`, the credential sends the public certificate chain in the `x5c` JWT header. Required for Subject Name/Issuer (SNI) authentication.
+</ParamField>
+
+<ParamField path="additionally_allowed_tenants" type="list[str]">
+  Additional tenant IDs for which this credential may acquire tokens.
+</ParamField>
+
+---
+
+### `ClientAssertionCredential`
+
+Authenticates as a service principal using a signed client assertion (JWT). Use this when you need to provide the assertion yourself (for example, for federated identity scenarios).
+
+```python
+from azure.identity import ClientAssertionCredential
+
+def get_assertion():
+    # return a signed JWT string
+    return "<signed-jwt>"
+
+credential = ClientAssertionCredential(
+    tenant_id="<tenant-id>",
+    client_id="<client-id>",
+    func=get_assertion,
+)
+```
+
+<ParamField path="tenant_id" type="str" required>
+  The service principal's tenant ID.
+</ParamField>
+
+<ParamField path="client_id" type="str" required>
+  The service principal's client ID.
+</ParamField>
+
+<ParamField path="func" type="Callable[[], str]" required>
+  A callable that returns the client assertion string (a signed JWT). Called each time a token is needed.
+</ParamField>
+
+---
+
+### `AzurePipelinesCredential`
+
+Authenticates using Microsoft Entra Workload ID on Azure DevOps Pipelines via the OIDC service connection.
+
+```python
+from azure.identity import AzurePipelinesCredential
+
+credential = AzurePipelinesCredential(
+    tenant_id="<tenant-id>",
+    client_id="<client-id>",
+    service_connection_id="<service-connection-id>",
+)
+```
+
+---
+
+## User credentials
+
+### `InteractiveBrowserCredential`
+
+Interactively authenticates a user by opening the default system browser. Uses the OAuth 2.0 authorization code flow with PKCE.
+
+```python
+from azure.identity import InteractiveBrowserCredential
+
+credential = InteractiveBrowserCredential()
+```
+
+<ParamField path="tenant_id" type="str">
+  The tenant to authenticate users in. Defaults to the user's home tenant.
+</ParamField>
+
+<ParamField path="client_id" type="str">
+  The client ID of the application. If not specified, users authenticate to a default Azure development application.
+</ParamField>
+
+<ParamField path="authority" type="str">
+  Authority of a Microsoft Entra endpoint. Defaults to Azure Public Cloud.
+</ParamField>
+
+<ParamField path="redirect_uri" type="str">
+  A redirect URI for the browser flow. Must match a redirect URI registered with the application.
+</ParamField>
+
+<Warning>
+`InteractiveBrowserCredential` does not work in GitHub Codespaces. Use `DeviceCodeCredential` instead.
+</Warning>
+
+---
+
+### `DeviceCodeCredential`
+
+Authenticates a user on devices with limited UI (such as IoT devices or remote terminals) by displaying a code and a URL. The user visits the URL on any device with a browser and enters the code.
+
+```python
+from azure.identity import DeviceCodeCredential
+
+credential = DeviceCodeCredential()
+```
+
+<ParamField path="tenant_id" type="str">
+  The tenant to authenticate users in. Defaults to the user's home tenant.
+</ParamField>
+
+<ParamField path="client_id" type="str">
+  The client ID of the application.
+</ParamField>
+
+<ParamField path="timeout" type="int">
+  Seconds to wait for the user to authenticate. If the user doesn't complete authentication in time, `get_token` raises a `ClientAuthenticationError`.
+</ParamField>
+
+<ParamField path="prompt_callback" type="Callable[[str, str, datetime], None]">
+  A callback invoked with the verification URL and user code, instead of printing to stdout. Signature: `(verification_uri, user_code, expires_on)`.
+</ParamField>
+
+---
+
+### `AuthorizationCodeCredential`
+
+Authenticates a user with a previously obtained OAuth 2.0 authorization code. Use this when your application handles the browser redirect and receives the code itself.
+
+```python
+from azure.identity import AuthorizationCodeCredential
+
+credential = AuthorizationCodeCredential(
+    tenant_id="<tenant-id>",
+    client_id="<client-id>",
+    authorization_code="<auth-code>",
+    redirect_uri="https://myapp.example.com/auth",
+)
+```
+
+<ParamField path="tenant_id" type="str" required>
+  The tenant ID.
+</ParamField>
+
+<ParamField path="client_id" type="str" required>
+  The application client ID.
+</ParamField>
+
+<ParamField path="authorization_code" type="str" required>
+  The authorization code received from the authorization endpoint.
+</ParamField>
+
+<ParamField path="redirect_uri" type="str" required>
+  The redirect URI used when requesting the authorization code. Must match the registered redirect URI.
+</ParamField>
+
+---
+
+### `OnBehalfOfCredential`
+
+Implements the OAuth 2.0 On-Behalf-Of flow for service-to-service authentication where service A calls service B on behalf of a user.
+
+```python
+from azure.identity import OnBehalfOfCredential
+
+credential = OnBehalfOfCredential(
+    tenant_id="<tenant-id>",
+    client_id="<client-id>",
+    client_secret="<client-secret>",
+    user_assertion="<user-access-token>",
+)
+```
+
+<ParamField path="tenant_id" type="str" required>
+  The tenant ID.
+</ParamField>
+
+<ParamField path="client_id" type="str" required>
+  The service's client ID.
+</ParamField>
+
+<ParamField path="client_secret" type="str">
+  The service's client secret. Provide either `client_secret` or `client_certificate_path`.
+</ParamField>
+
+<ParamField path="user_assertion" type="str" required>
+  The access token the service received on behalf of the user.
+</ParamField>
+
+---
+
+## Developer tool credentials
+
+### `AzureCliCredential`
+
+Authenticates using the identity of the user or service principal signed in to the Azure CLI (`az login`).
+
+```python
+from azure.identity import AzureCliCredential
+
+credential = AzureCliCredential()
+```
+
+<ParamField path="tenant_id" type="str">
+  Tenant to request tokens from. Defaults to the CLI's configured tenant.
+</ParamField>
+
+<ParamField path="additionally_allowed_tenants" type="list[str]">
+  Additional tenant IDs for which this credential may acquire tokens.
+</ParamField>
+
+<ParamField path="process_timeout" type="int" default="10">
+  Seconds to wait for the CLI subprocess to respond.
+</ParamField>
+
+---
+
+### `AzurePowerShellCredential`
+
+Authenticates using the identity of the account signed in to Azure PowerShell (`Connect-AzAccount`).
+
+```python
+from azure.identity import AzurePowerShellCredential
+
+credential = AzurePowerShellCredential()
+```
+
+<ParamField path="tenant_id" type="str">
+  Tenant to request tokens from.
+</ParamField>
+
+<ParamField path="additionally_allowed_tenants" type="list[str]">
+  Additional tenant IDs for which this credential may acquire tokens.
+</ParamField>
+
+<ParamField path="process_timeout" type="int" default="10">
+  Seconds to wait for the PowerShell subprocess to respond.
+</ParamField>
+
+---
+
+### `AzureDeveloperCliCredential`
+
+Authenticates using the identity signed in to the Azure Developer CLI (`azd auth login`).
+
+```python
+from azure.identity import AzureDeveloperCliCredential
+
+credential = AzureDeveloperCliCredential()
+```
+
+<ParamField path="tenant_id" type="str">
+  Tenant to request tokens from.
+</ParamField>
+
+<ParamField path="additionally_allowed_tenants" type="list[str]">
+  Additional tenant IDs for which this credential may acquire tokens.
+</ParamField>
+
+<ParamField path="process_timeout" type="int" default="10">
+  Seconds to wait for the CLI subprocess.
+</ParamField>
+
+---
+
+## Async credentials
+
+Each credential listed above has an async counterpart in `azure.identity.aio`. Async credentials are context managers and must be closed when no longer needed.
+
+```python
+from azure.identity.aio import DefaultAzureCredential
+
+async with DefaultAzureCredential() as credential:
+    token = await credential.get_token("https://management.azure.com/.default")
+```
+
+<Note>
+Async credentials require an async transport. Install `aiohttp`: `pip install aiohttp`.
+</Note>
+
+---
+
+## Exceptions
+
+### `CredentialUnavailableError`
+
+Raised when a credential cannot attempt authentication because it lacks required configuration or context. For example, `EnvironmentCredential` raises this if the required environment variables are absent.
+
+In a `ChainedTokenCredential` or `DefaultAzureCredential`, this exception causes the chain to move to the next credential rather than stopping.
+
+### `AuthenticationRequiredError`
+
+Raised when user interaction is required but the credential is not configured to allow it. Only raised by credentials that support interactive flows, such as `DeviceCodeCredential` when configured with `disable_automatic_authentication=True`.
+
+---
+
+## Cloud configuration
+
+Credentials default to the Azure Public Cloud. For other clouds, pass the `authority` argument or set `AZURE_AUTHORITY_HOST`.
+
+```python
+from azure.identity import AzureAuthorityHosts, ClientSecretCredential
+
+credential = ClientSecretCredential(
+    tenant_id="<tenant-id>",
+    client_id="<client-id>",
+    client_secret="<client-secret>",
+    authority=AzureAuthorityHosts.AZURE_GOVERNMENT,
+)
+```
+
+| `AzureAuthorityHosts` constant | URL |
+|---|---|
+| `AZURE_CHINA` | `login.chinacloudapi.cn` |
+| `AZURE_GOVERNMENT` | `login.microsoftonline.us` |
+| `AZURE_PUBLIC_CLOUD` | `login.microsoftonline.com` |
+
+---
+
+## Token caching
+
+By default, credentials cache tokens in memory. To persist tokens to disk across processes, configure `TokenCachePersistenceOptions`:
+
+```python
+from azure.identity import ClientSecretCredential, TokenCachePersistenceOptions
+
+credential = ClientSecretCredential(
+    tenant_id="<tenant-id>",
+    client_id="<client-id>",
+    client_secret="<client-secret>",
+    cache_persistence_options=TokenCachePersistenceOptions(),
+)
+```
+
+<ParamField path="name" type="str">
+  Name of the persistent cache. Allows multiple caches to coexist. Defaults to `"msal.cache"`.
+</ParamField>
+
+<ParamField path="allow_unencrypted_storage" type="bool" default="false">
+  Whether to store the cache unencrypted if no OS-level encryption (such as keyring on Linux) is available. Defaults to `False` — if encryption is unavailable the credential raises an error.
+</ParamField>
+
+---
+
+## Bearer token provider
+
+`get_bearer_token_provider` returns a callable that retrieves a bearer token string. Useful for libraries that accept a token provider rather than a `TokenCredential`.
+
+```python
+from azure.identity import DefaultAzureCredential, get_bearer_token_provider
+
+token_provider = get_bearer_token_provider(
+    DefaultAzureCredential(),
+    "https://cognitiveservices.azure.com/.default",
+)
+
+# token_provider() returns the current bearer token string
+headers = {"Authorization": f"Bearer {token_provider()}"}
+```

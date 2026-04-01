@@ -1,0 +1,418 @@
+---
+title: "Azure Cosmos DB"
+description: "Work with Azure Cosmos DB using the azure-cosmos Python SDK—create databases, containers, and items, and query with SQL syntax."
+---
+
+Azure Cosmos DB is a globally distributed, multi-model database service. The `azure-cosmos` package provides a Python client for the **SQL API** (also called the Core API), which stores and queries JSON documents using SQL-like syntax.
+
+## Installation
+
+```bash
+pip install azure-cosmos
+```
+
+Create a Cosmos DB account with the Azure CLI if you do not have one:
+
+```bash
+az cosmosdb create --resource-group <resource-group-name> --name <cosmos-account-name>
+```
+
+---
+
+## Client hierarchy
+
+| Object | Created by | Key operations |
+|---|---|---|
+| `CosmosClient` | Direct instantiation | `create_database`, `get_database_client`, `list_databases` |
+| `DatabaseProxy` | `CosmosClient.get_database_client()` | `create_container`, `get_container_client`, `list_containers` |
+| `ContainerProxy` | `DatabaseProxy.get_container_client()` | `create_item`, `read_item`, `upsert_item`, `delete_item`, `query_items` |
+
+---
+
+## Authentication
+
+<CodeGroup>
+
+```python Account key
+from azure.cosmos import CosmosClient
+import os
+
+URL = os.environ["ACCOUNT_URI"]
+KEY = os.environ["ACCOUNT_KEY"]
+client = CosmosClient(URL, credential=KEY)
+```
+
+```python DefaultAzureCredential (AAD)
+from azure.cosmos import CosmosClient
+from azure.identity import DefaultAzureCredential
+import os
+
+url = os.environ["ACCOUNT_URI"]
+client = CosmosClient(url, DefaultAzureCredential())
+```
+
+```python ClientSecretCredential (AAD)
+from azure.cosmos import CosmosClient
+from azure.identity import ClientSecretCredential
+import os
+
+url = os.environ["ACCOUNT_URI"]
+aad_credentials = ClientSecretCredential(
+    tenant_id=os.environ["TENANT_ID"],
+    client_id=os.environ["CLIENT_ID"],
+    client_secret=os.environ["CLIENT_SECRET"]
+)
+client = CosmosClient(url, aad_credentials)
+```
+
+</CodeGroup>
+
+Retrieve your account URI and primary key:
+
+```bash
+RES_GROUP=<resource-group-name>
+ACCT_NAME=<cosmos-db-account-name>
+
+export ACCOUNT_URI=$(az cosmosdb show --resource-group $RES_GROUP --name $ACCT_NAME --query documentEndpoint --output tsv)
+export ACCOUNT_KEY=$(az cosmosdb list-keys --resource-group $RES_GROUP --name $ACCT_NAME --query primaryMasterKey --output tsv)
+```
+
+<Note>
+When using AAD authentication, ensure the managed identity or service principal has the `readMetadata` permission. See the [RBAC permission model](https://aka.ms/cosmos-native-rbac) for a full list of built-in roles.
+</Note>
+
+---
+
+## Databases
+
+### Creating a database
+
+```python
+from azure.cosmos import CosmosClient, exceptions
+import os
+
+client = CosmosClient(os.environ["ACCOUNT_URI"], credential=os.environ["ACCOUNT_KEY"])
+
+DATABASE_NAME = "testDatabase"
+try:
+    database = client.create_database(DATABASE_NAME)
+except exceptions.CosmosResourceExistsError:
+    database = client.get_database_client(DATABASE_NAME)
+```
+
+Use `create_database_if_not_exists` to avoid the try/except pattern:
+
+```python
+database = client.create_database_if_not_exists(id=DATABASE_NAME)
+```
+
+---
+
+## Containers
+
+### Creating a container
+
+Every container requires a **partition key** path. Cosmos DB uses the partition key to distribute data across logical and physical partitions.
+
+```python
+from azure.cosmos import CosmosClient, PartitionKey, exceptions
+import os
+
+client = CosmosClient(os.environ["ACCOUNT_URI"], credential=os.environ["ACCOUNT_KEY"])
+database = client.get_database_client("testDatabase")
+
+CONTAINER_NAME = "products"
+try:
+    container = database.create_container(
+        id=CONTAINER_NAME,
+        partition_key=PartitionKey(path="/productName")
+    )
+except exceptions.CosmosResourceExistsError:
+    container = database.get_container_client(CONTAINER_NAME)
+except exceptions.CosmosHttpResponseError:
+    raise
+```
+
+Use `create_container_if_not_exists` to avoid the try/except pattern:
+
+```python
+container = database.create_container_if_not_exists(
+    id=CONTAINER_NAME,
+    partition_key=PartitionKey(path="/productName")
+)
+```
+
+### Throughput (RU/s)
+
+Provision dedicated throughput at the database or container level by passing `offer_throughput`:
+
+```python
+# Container with 400 RU/s dedicated throughput
+container = database.create_container(
+    id="my-container",
+    partition_key=PartitionKey(path="/id"),
+    offer_throughput=400
+)
+```
+
+Read current throughput:
+
+```python
+container_offer = container.get_throughput()
+print("Throughput:", container_offer.properties["content"]["offerThroughput"])
+```
+
+<Tip>
+Use **autoscale** throughput (set via the Azure portal or `ThroughputProperties`) to automatically scale between 10% and 100% of your maximum RU/s based on actual usage.
+</Tip>
+
+---
+
+## Items (CRUD)
+
+Each item must contain an `id` field with a unique string value within the container.
+
+### Creating an item
+
+```python
+from azure.cosmos import CosmosClient
+import os
+
+client = CosmosClient(os.environ["ACCOUNT_URI"], credential=os.environ["ACCOUNT_KEY"])
+database = client.get_database_client("testDatabase")
+container = database.get_container_client("products")
+
+operation_response = container.create_item({
+    "id": "test_item",
+    "productName": "Widget",
+    "productModel": "Model 1"
+})
+```
+
+### Reading an item (point read)
+
+Point reads are the most efficient operation—they consume a fixed 1 RU and do not require a query scan.
+
+```python
+item = container.read_item(item="test_item", partition_key="Widget")
+print(item["productModel"])
+```
+
+### Upserting an item
+
+`upsert_item` creates the item if it does not exist, or replaces it if it does.
+
+```python
+for i in range(1, 10):
+    container.upsert_item({
+        "id": "item{0}".format(i),
+        "productName": "Widget",
+        "productModel": "Model {0}".format(i)
+    })
+```
+
+### Deleting an item
+
+```python
+container.delete_item(item="test_item", partition_key="Widget")
+```
+
+<Note>
+Always pass the correct partition key value (not the partition key path) for point reads and deletes. The partition key value for an item with `"productName": "Widget"` and `partition_key=PartitionKey(path="/productName")` is `"Widget"`.
+</Note>
+
+---
+
+## Querying with SQL
+
+Cosmos DB supports a SQL-like query syntax over JSON documents.
+
+### Basic query
+
+```python
+from azure.cosmos import CosmosClient
+import os, json
+
+client = CosmosClient(os.environ["ACCOUNT_URI"], credential=os.environ["ACCOUNT_KEY"])
+database = client.get_database_client("testDatabase")
+container = database.get_container_client("products")
+
+for item in container.query_items(
+    query='SELECT * FROM mycontainer r WHERE r.id = "item3"',
+    enable_cross_partition_query=True
+):
+    print(json.dumps(item, indent=True))
+```
+
+### Parameterized query
+
+```python
+discontinued_items = container.query_items(
+    query="SELECT * FROM products p WHERE p.productModel = @model",
+    parameters=[
+        {"name": "@model", "value": "Model 7"}
+    ],
+    enable_cross_partition_query=True
+)
+for item in discontinued_items:
+    print(json.dumps(item, indent=True))
+```
+
+### Scoped to a partition key
+
+Queries scoped to a single partition key are more efficient and do not require `enable_cross_partition_query`:
+
+```python
+items = container.query_items(
+    query="SELECT * FROM products p WHERE p.productModel = @model",
+    parameters=[{"name": "@model", "value": "Model 2"}],
+    partition_key="Widget"
+)
+```
+
+<Warning>
+Always pass string values for `id` fields. Cosmos DB only allows string IDs; using another type returns no results and no error.
+</Warning>
+
+### Common SQL patterns
+
+```sql
+-- Select all items
+SELECT * FROM c
+
+-- Filter
+SELECT * FROM c WHERE c.category = "electronics"
+
+-- Projection
+SELECT c.id, c.name, c.price FROM c
+
+-- ORDER BY
+SELECT TOP 10 * FROM c ORDER BY c.price DESC
+
+-- COUNT
+SELECT VALUE COUNT(1) FROM c
+```
+
+---
+
+## Partition keys
+
+The partition key determines how data is distributed. Choose a property that:
+
+- Has high cardinality (many distinct values)
+- Distributes reads and writes evenly
+- Is present on every item
+
+```python
+# Single partition key
+partition_key = PartitionKey(path="/category")
+
+# Hierarchical partition keys (up to 3 levels)
+from azure.cosmos import PartitionKey
+partition_key = PartitionKey(path=["/tenantId", "/userId", "/sessionId"])
+```
+
+---
+
+## Response headers and RU charge
+
+Every item operation exposes response headers including the `x-ms-request-charge` (RU cost) and `etag` (for optimistic concurrency):
+
+```python
+operation_response = container.create_item({"id": "test_item", "productName": "test_item"})
+operation_headers = operation_response.get_response_headers()
+etag_value = operation_headers["etag"]
+request_charge = operation_headers["x-ms-request-charge"]
+print(f"RUs consumed: {request_charge}")
+```
+
+---
+
+## Async usage
+
+The async client is in `azure.cosmos.aio`. Use it with `async with` to ensure proper initialization and cleanup.
+
+```python
+from azure.cosmos.aio import CosmosClient
+import os
+
+URL = os.environ["ACCOUNT_URI"]
+KEY = os.environ["ACCOUNT_KEY"]
+DATABASE_NAME = "testDatabase"
+CONTAINER_NAME = "products"
+
+async def create_products():
+    async with CosmosClient(URL, credential=KEY) as client:
+        database = client.get_database_client(DATABASE_NAME)
+        container = database.get_container_client(CONTAINER_NAME)
+        for i in range(10):
+            await container.upsert_item({
+                "id": "item{0}".format(i),
+                "productName": "Widget",
+                "productModel": "Model {0}".format(i)
+            })
+```
+
+### Async queries
+
+The async client returns an asynchronous iterator. Use `async for` to iterate results:
+
+```python
+from azure.cosmos.aio import CosmosClient
+import os
+
+async def query_products():
+    async with CosmosClient(os.environ["ACCOUNT_URI"], credential=os.environ["ACCOUNT_KEY"]) as client:
+        database = client.get_database_client("testDatabase")
+        container = database.get_container_client("products")
+
+        results = container.query_items(
+            query='SELECT * FROM products p WHERE p.productModel = "Model 2"'
+        )
+
+        item_list = [item async for item in results]
+        return item_list
+```
+
+<Note>
+The async client does not use an `enable_cross_partition_query` flag. Queries without a specified partition key value attempt cross-partition queries by default.
+</Note>
+
+---
+
+## Multi-region reads
+
+Set `preferred_locations` to configure read regions. The client sends read requests to the first available region in the list, falling back to the write region if all preferred regions are unavailable.
+
+```python
+from azure.cosmos import CosmosClient
+import os
+
+client = CosmosClient(
+    os.environ["ACCOUNT_URI"],
+    credential=os.environ["ACCOUNT_KEY"],
+    preferred_locations=["West US", "Central US"]
+)
+```
+
+---
+
+## Transactional batch
+
+Execute multiple operations atomically within a single partition key. All operations succeed or the entire batch is rolled back.
+
+```python
+batch_operations = [
+    ("create", ({"id": "item1", "productName": "Widget"},), {}),
+    ("upsert", ({"id": "item2", "productName": "Gadget"},), {}),
+    ("delete", ("item3",), {}),
+]
+batch_results = container.execute_item_batch(
+    batch_operations=batch_operations,
+    partition_key="Widget"
+)
+```
+
+<Warning>
+Transactional batches are limited to 100 operations and 1.2 MB total payload per call. All items in the batch must share the same partition key value.
+</Warning>

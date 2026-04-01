@@ -1,0 +1,404 @@
+---
+title: "azure-storage-queue"
+description: "Python client library for Azure Queue Storage. Provides clients for creating queues and sending, receiving, and managing messages."
+---
+
+The `azure-storage-queue` package provides a Python client library for [Azure Queue Storage](https://learn.microsoft.com/azure/storage/queues/), a service for storing large numbers of messages accessible from anywhere via authenticated HTTP or HTTPS. A single queue message can be up to 64 KiB in size; a queue can hold millions of messages up to the total capacity of the storage account.
+
+## Installation
+
+```bash
+pip install azure-storage-queue
+```
+
+## Authentication
+
+<AccordionGroup>
+  <Accordion title="Azure Active Directory (recommended)">
+    ```python
+    from azure.identity import DefaultAzureCredential
+    from azure.storage.queue import QueueServiceClient
+
+    credential = DefaultAzureCredential()
+    client = QueueServiceClient(
+        account_url="https://<account>.queue.core.windows.net",
+        credential=credential
+    )
+    ```
+  </Accordion>
+  <Accordion title="Shared access key">
+    ```python
+    from azure.storage.queue import QueueServiceClient
+
+    client = QueueServiceClient(
+        account_url="https://<account>.queue.core.windows.net",
+        credential="<account_access_key>"
+    )
+    ```
+  </Accordion>
+  <Accordion title="Connection string">
+    ```python
+    from azure.storage.queue import QueueServiceClient
+
+    client = QueueServiceClient.from_connection_string(
+        conn_str="DefaultEndpointsProtocol=https;AccountName=...;AccountKey=...;EndpointSuffix=core.windows.net"
+    )
+    ```
+  </Accordion>
+  <Accordion title="SAS token">
+    ```python
+    from azure.storage.queue import QueueServiceClient
+
+    client = QueueServiceClient(
+        account_url="https://<account>.queue.core.windows.net",
+        credential="<sas_token>"
+    )
+    ```
+  </Accordion>
+</AccordionGroup>
+
+---
+
+## QueueServiceClient
+
+A client to interact with the Queue Service at the account level. Provides operations to list, create, and delete queues, and to retrieve or configure account properties.
+
+### Constructor
+
+```python
+from azure.storage.queue import QueueServiceClient
+
+client = QueueServiceClient(account_url, credential=None, **kwargs)
+```
+
+<ParamField path="account_url" type="string" required>
+  The URL to the queue storage account. Any other entities in the URL path will be discarded. The URL may optionally include a SAS token.
+</ParamField>
+
+<ParamField path="credential" type="string | dict | AzureNamedKeyCredential | AzureSasCredential | TokenCredential">
+  The credentials with which to authenticate. Optional if the account URL already has a SAS token. Accepts a SAS token string, shared access key string, `AzureNamedKeyCredential`, `AzureSasCredential`, or a `TokenCredential` from `azure-identity`.
+</ParamField>
+
+<ParamField path="**kwargs" type="Any">
+  Optional keyword arguments for retry policy and connection configuration. See [optional configuration](#optional-configuration).
+</ParamField>
+
+### Methods
+
+<AccordionGroup>
+  <Accordion title="get_queue_client">
+    Returns a `QueueClient` for interacting with a specific queue.
+
+    ```python
+    queue_client = service_client.get_queue_client(queue="myqueue")
+    ```
+
+    | Parameter | Type | Description |
+    |-----------|------|-------------|
+    | `queue` | `str` or `QueueProperties` | The queue name or properties object. |
+
+    **Returns:** `QueueClient`
+  </Accordion>
+
+  <Accordion title="list_queues">
+    Returns an iterable of queues in the storage account.
+
+    ```python
+    for queue in service_client.list_queues(name_starts_with="orders-", include_metadata=True):
+        print(queue.name)
+    ```
+
+    | Parameter | Type | Description |
+    |-----------|------|-------------|
+    | `name_starts_with` | `str` | Filters the results to queues whose names begin with this prefix. |
+    | `include_metadata` | `bool` | Include queue metadata in the response. Defaults to `False`. |
+
+    **Returns:** `ItemPaged[QueueProperties]`
+  </Accordion>
+
+  <Accordion title="create_queue">
+    Creates a new queue under the storage account.
+
+    ```python
+    queue_client = service_client.create_queue(name="myqueue", metadata={"env": "prod"})
+    ```
+
+    | Parameter | Type | Description |
+    |-----------|------|-------------|
+    | `name` | `str` | The name of the queue to create. |
+    | `metadata` | `dict[str, str]` | Name-value pairs to associate as queue metadata. |
+
+    **Returns:** `QueueClient`
+
+    **Raises:** `ResourceExistsError` if the queue already exists.
+  </Accordion>
+
+  <Accordion title="delete_queue">
+    Deletes the specified queue and all its messages.
+
+    ```python
+    service_client.delete_queue("myqueue")
+    ```
+
+    | Parameter | Type | Description |
+    |-----------|------|-------------|
+    | `queue` | `str` or `QueueProperties` | The queue name or properties object to delete. |
+
+    **Returns:** `None`
+
+    <Warning>
+      Deleting a queue also permanently deletes all messages it contains. This operation cannot be undone.
+    </Warning>
+  </Accordion>
+</AccordionGroup>
+
+---
+
+## QueueClient
+
+A client to interact with a specific queue within a storage account. Provides operations to create, delete, or configure the queue, and to send, receive, peek, update, and delete messages.
+
+### Constructor
+
+```python
+from azure.storage.queue import QueueClient
+
+client = QueueClient(account_url, queue_name, credential=None, **kwargs)
+```
+
+<ParamField path="account_url" type="string" required>
+  The URL to the queue storage account.
+</ParamField>
+
+<ParamField path="queue_name" type="string" required>
+  The name of the queue. The queue need not already exist.
+</ParamField>
+
+<ParamField path="credential" type="string | dict | AzureNamedKeyCredential | AzureSasCredential | TokenCredential">
+  The credentials with which to authenticate. See [authentication](#authentication) for details.
+</ParamField>
+
+<Note>
+  You can also create a `QueueClient` using `QueueClient.from_connection_string(conn_str, queue_name)` or by calling `QueueServiceClient.get_queue_client()`.
+</Note>
+
+### Methods
+
+<AccordionGroup>
+  <Accordion title="send_message">
+    Adds a new message to the back of the queue and optionally sets a visibility timeout.
+
+    ```python
+    queue_client.send_message("Hello, world!", visibility_timeout=30, time_to_live=3600)
+    ```
+
+    | Parameter | Type | Description |
+    |-----------|------|-------------|
+    | `content` | `str` or `bytes` | The message content. Max 64 KiB. |
+    | `visibility_timeout` | `int` | Seconds the message is invisible after sending. Defaults to `0`. |
+    | `time_to_live` | `int` | Seconds the message should stay in the queue. Use `-1` for no expiry. Defaults to 7 days. |
+
+    **Returns:** `QueueMessage`
+  </Accordion>
+
+  <Accordion title="receive_messages">
+    Retrieves messages from the front of the queue and makes them invisible to other consumers for the visibility timeout period.
+
+    ```python
+    messages = queue_client.receive_messages(messages_per_page=5, visibility_timeout=60)
+    for msg in messages:
+        print(msg.content)
+        queue_client.delete_message(msg)
+    ```
+
+    | Parameter | Type | Description |
+    |-----------|------|-------------|
+    | `messages_per_page` | `int` | Maximum number of messages to retrieve per page. Max `32`. Defaults to `1`. |
+    | `visibility_timeout` | `int` | Seconds the messages are invisible to other consumers after retrieval. |
+
+    **Returns:** `ItemPaged[QueueMessage]`
+
+    <Note>
+      Received messages must be deleted explicitly using `delete_message()` after processing. Messages not deleted within the visibility timeout become visible again for reprocessing.
+    </Note>
+  </Accordion>
+
+  <Accordion title="peek_messages">
+    Retrieves messages from the front of the queue without changing their visibility. Peeked messages do not have a `pop_receipt`.
+
+    ```python
+    messages = queue_client.peek_messages(max_messages=5)
+    for msg in messages:
+        print(msg.content)
+    ```
+
+    | Parameter | Type | Description |
+    |-----------|------|-------------|
+    | `max_messages` | `int` | Maximum number of messages to peek. Up to `32`. Defaults to `1`. |
+
+    **Returns:** `list[QueueMessage]`
+  </Accordion>
+
+  <Accordion title="delete_message">
+    Permanently removes the specified message from the queue.
+
+    ```python
+    # After receiving a message:
+    for msg in queue_client.receive_messages():
+        # process message...
+        queue_client.delete_message(msg)
+    ```
+
+    | Parameter | Type | Description |
+    |-----------|------|-------------|
+    | `message` | `str` or `QueueMessage` | The message ID or `QueueMessage` object to delete. |
+    | `pop_receipt` | `str` | Required if passing a message ID string instead of a `QueueMessage` object. |
+
+    **Returns:** `None`
+  </Accordion>
+
+  <Accordion title="update_message">
+    Updates the visibility timeout and/or content of a message that was previously received.
+
+    ```python
+    for msg in queue_client.receive_messages():
+        updated = queue_client.update_message(
+            msg,
+            visibility_timeout=120,
+            content="Updated content"
+        )
+    ```
+
+    | Parameter | Type | Description |
+    |-----------|------|-------------|
+    | `message` | `str` or `QueueMessage` | The message ID or `QueueMessage` object to update. |
+    | `pop_receipt` | `str` | Required when passing a message ID string. |
+    | `visibility_timeout` | `int` | New visibility timeout in seconds. Required. |
+    | `content` | `str` or `bytes` | New message content. Optional. |
+
+    **Returns:** `QueueMessage`
+  </Accordion>
+
+  <Accordion title="clear_messages">
+    Deletes all messages from the queue.
+
+    ```python
+    queue_client.clear_messages()
+    ```
+
+    **Returns:** `None`
+
+    <Warning>
+      This operation permanently deletes all messages in the queue and cannot be undone.
+    </Warning>
+  </Accordion>
+
+  <Accordion title="get_queue_properties">
+    Returns all user-defined metadata and queue properties.
+
+    ```python
+    props = queue_client.get_queue_properties()
+    print(props.name, props.metadata, props.approximate_message_count)
+    ```
+
+    **Returns:** `QueueProperties`
+  </Accordion>
+</AccordionGroup>
+
+---
+
+## QueueMessage
+
+Represents a message stored in a queue. Returned by `send_message()`, `receive_messages()`, `peek_messages()`, and `update_message()`.
+
+```python
+from azure.storage.queue import QueueMessage
+```
+
+### Properties
+
+<ResponseField name="id" type="string" required>
+  The message identifier. This value is assigned by the service at send time and is unique within the queue.
+</ResponseField>
+
+<ResponseField name="insertion_time" type="datetime">
+  The UTC timestamp when the message was inserted into the queue.
+</ResponseField>
+
+<ResponseField name="expiration_time" type="datetime">
+  The UTC timestamp when the message expires and will be deleted from the queue.
+</ResponseField>
+
+<ResponseField name="pop_receipt" type="string">
+  A receipt token required to delete or update the message. Only populated on messages returned by `receive_messages()` and `update_message()`. Not present on peeked messages.
+</ResponseField>
+
+<ResponseField name="dequeue_count" type="integer">
+  The number of times the message has been received (dequeued). Useful for identifying poison messages that fail processing repeatedly.
+</ResponseField>
+
+<ResponseField name="content" type="string">
+  The message content. May be decoded from Base64 if a message decode policy is configured on the client.
+</ResponseField>
+
+### Example: full receive-process-delete cycle
+
+```python
+from azure.storage.queue import QueueClient
+from azure.identity import DefaultAzureCredential
+
+client = QueueClient(
+    account_url="https://<account>.queue.core.windows.net",
+    queue_name="myqueue",
+    credential=DefaultAzureCredential()
+)
+
+for message in client.receive_messages(messages_per_page=10, visibility_timeout=60):
+    print(f"[{message.id}] dequeued {message.dequeue_count}x: {message.content}")
+    # process the message...
+    client.delete_message(message)
+```
+
+---
+
+## Optional configuration
+
+Common keyword arguments accepted by all clients and individual operations.
+
+**Client-level kwargs:**
+
+| Kwarg | Type | Default | Description |
+|-------|------|---------|-------------|
+| `retry_total` | `int` | `10` | Total number of retry attempts. |
+| `retry_connect` | `int` | `3` | Number of connection-related retries. |
+| `retry_read` | `int` | `3` | Number of read-error retries. |
+| `retry_status` | `int` | `3` | Number of bad-status-code retries. |
+| `connection_timeout` | `int` | `20` | Seconds to wait for a connection. |
+| `read_timeout` | `int` | `60` | Seconds to wait between reads. |
+
+**Per-operation kwargs:**
+
+| Kwarg | Type | Description |
+|-------|------|-------------|
+| `logging_enable` | `bool` | Enable DEBUG-level HTTP logging for this operation. |
+| `headers` | `dict` | Custom headers to include in the request. |
+| `client_request_id` | `str` | User-specified request ID. |
+
+## Async client
+
+An async version of every client is available under `azure.storage.queue.aio`:
+
+```python
+from azure.storage.queue.aio import QueueServiceClient, QueueClient
+
+async with QueueClient.from_connection_string(conn_str, queue_name="myqueue") as client:
+    await client.send_message("Hello from async!")
+
+    async for message in client.receive_messages():
+        print(message.content)
+        await client.delete_message(message)
+```
+
+<Tip>
+  Async clients are context managers. Use `async with` to ensure proper cleanup, or call `await client.close()` manually.
+</Tip>

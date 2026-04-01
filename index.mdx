@@ -1,97 +1,84 @@
 ---
-title: "Introduction"
-description: "Welcome to the new home for your documentation"
+title: "Azure SDK for Python"
+description: "Build applications that interact with Azure cloud services using idiomatic Python client libraries."
 ---
 
-## Setting up
+The Azure SDK for Python provides a comprehensive set of client libraries that let you work with Azure services from your Python applications. Each library is independently versioned and published to PyPI, so you only install what you need.
 
-Get your documentation site up and running in minutes.
-
-<Card
-  title="Start here"
-  icon="rocket"
-  href="/quickstart"
-  horizontal
->
-  Follow our three step quickstart guide.
-</Card>
-
-## Make it yours
-
-Design a docs site that looks great and empowers your users.
-
-<Columns cols={2}>
-  <Card
-    title="Edit locally"
-    icon="pen-to-square"
-    href="/development"
-  >
-    Edit your docs locally and preview them in real time.
+<CardGroup cols={2}>
+  <Card title="Quick Start" icon="rocket" href="/quickstart">
+    Connect to an Azure service and make your first API call in minutes.
   </Card>
-  <Card
-    title="Customize your site"
-    icon="palette"
-    href="/essentials/settings"
-  >
-    Customize the design and colors of your site to match your brand.
+  <Card title="Installation" icon="download" href="/installation">
+    Install individual packages or groups of related services.
   </Card>
-    <Card
-    title="Set up navigation"
-    icon="map"
-    href="/essentials/navigation"
-  >
-    Organize your docs to help users find what they need and succeed with your product.
+  <Card title="Authentication" icon="key" href="/authentication/overview">
+    Authenticate with Azure using DefaultAzureCredential or custom credential chains.
   </Card>
-  <Card
-    title="API documentation"
-    icon="terminal"
-    href="/api-reference/introduction"
-  >
-    Auto-generate API documentation from OpenAPI specifications.
+  <Card title="SDK Reference" icon="book" href="/reference/azure-core">
+    Browse full API signatures for every public export.
   </Card>
-</Columns>
+</CardGroup>
 
-## Create beautiful pages
+## Get started in 3 steps
 
-Everything you need to create world-class documentation.
+<Steps>
+  <Step title="Install a library">
+    Pick the Azure service you want to work with and install its package from PyPI.
 
-<Columns cols={2}>
-  <Card
-    title="Write with MDX"
-    icon="pen-fancy"
-    href="/essentials/markdown"
-  >
-    Use MDX to style your docs pages.
-  </Card>
-  <Card
-    title="Code samples"
-    icon="code"
-    href="/essentials/code"
-  >
-    Add sample code to demonstrate how to use your product.
-  </Card>
-  <Card
-    title="Images"
-    icon="image"
-    href="/essentials/images"
-  >
-    Display images and other media.
-  </Card>
-  <Card
-    title="Reusable snippets"
-    icon="recycle"
-    href="/essentials/reusable-snippets"
-  >
-    Write once and reuse across your docs.
-  </Card>
-</Columns>
+    ```bash
+    pip install azure-identity azure-storage-blob
+    ```
+  </Step>
+  <Step title="Authenticate">
+    Use `DefaultAzureCredential` to authenticate automatically across local development and production environments.
 
-## Need inspiration?
+    ```python
+    from azure.identity import DefaultAzureCredential
 
-<Card
-  title="See complete examples"
-  icon="stars"
-  href="https://mintlify.com/customers"
->
-  Browse our showcase of exceptional documentation sites.
-</Card>
+    credential = DefaultAzureCredential()
+    ```
+  </Step>
+  <Step title="Create a client and call the service">
+    Pass the credential to a service client and start making calls.
+
+    ```python
+    from azure.storage.blob import BlobServiceClient
+
+    client = BlobServiceClient(
+        account_url="https://<account>.blob.core.windows.net/",
+        credential=credential
+    )
+
+    for container in client.list_containers():
+        print(container["name"])
+    ```
+  </Step>
+</Steps>
+
+## Explore key areas
+
+<CardGroup cols={2}>
+  <Card title="Core concepts" icon="layer-group" href="/concepts/pipeline">
+    Learn about the HTTP pipeline, retry policies, and logging.
+  </Card>
+  <Card title="Credential chains" icon="link" href="/authentication/credential-chains">
+    Compose credentials for complex authentication scenarios.
+  </Card>
+  <Card title="Error handling" icon="triangle-exclamation" href="/concepts/error-handling">
+    Handle Azure service errors and transient failures gracefully.
+  </Card>
+  <Card title="Async clients" icon="bolt" href="/concepts/async">
+    Use async/await to build high-throughput applications.
+  </Card>
+  <Card title="Azure Storage" icon="database" href="/services/storage">
+    Store blobs, queues, and files in Azure Storage.
+  </Card>
+  <Card title="Key Vault" icon="lock" href="/services/key-vault">
+    Manage secrets, keys, and certificates securely.
+  </Card>
+</CardGroup>
+
+<Note>
+  The SDK requires Python 3.9 or later. For version support details, see the [Azure SDK for Python version support policy](https://github.com/Azure/azure-sdk-for-python/wiki/Azure-SDKs-Python-version-support-policy).
+</Note>

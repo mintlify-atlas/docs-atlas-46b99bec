@@ -1,0 +1,743 @@
+---
+title: "Azure Key Vault"
+description: "Python SDK reference for azure-keyvault-secrets, azure-keyvault-keys, and azure-keyvault-certificates."
+---
+
+Azure Key Vault provides secure storage and access control for secrets, cryptographic keys, and certificates. The Python SDK is split across three focused packages.
+
+<Note>
+  All Key Vault clients require Python 3.9 or later. Install [azure-identity](https://pypi.org/project/azure-identity/) alongside each package to handle authentication.
+</Note>
+
+## Installation
+
+<CodeGroup>
+
+```bash secrets
+pip install azure-keyvault-secrets azure-identity
+```
+
+```bash keys
+pip install azure-keyvault-keys azure-identity
+```
+
+```bash certificates
+pip install azure-keyvault-certificates azure-identity
+```
+
+</CodeGroup>
+
+## Authentication
+
+All three clients accept a `vault_url` and a credential object. In most cases, use `DefaultAzureCredential`, which automatically selects the appropriate authentication method for local development and production environments.
+
+```python
+import os
+from azure.identity import DefaultAzureCredential
+
+vault_url = os.environ["VAULT_URL"]  # e.g. "https://my-vault.vault.azure.net/"
+credential = DefaultAzureCredential()
+```
+
+<Tip>
+  Use a managed identity in production. `DefaultAzureCredential` picks it up automatically without any code changes.
+</Tip>
+
+---
+
+<Tabs>
+  <Tab title="Secrets">
+
+## SecretClient
+
+`SecretClient` stores and retrieves secret values such as passwords, API keys, and connection strings.
+
+```python
+from azure.keyvault.secrets import SecretClient
+
+client = SecretClient(vault_url=vault_url, credential=credential)
+```
+
+### Constructor parameters
+
+<ParamField path="vault_url" type="string" required>
+  The URL of the Key Vault, e.g. `https://my-vault.vault.azure.net/`.
+</ParamField>
+
+<ParamField path="credential" type="object" required>
+  A credential object from `azure-identity`, such as `DefaultAzureCredential`.
+</ParamField>
+
+---
+
+### set_secret
+
+Creates a new secret or creates a new version of an existing secret.
+
+```python
+secret = client.set_secret("db-password", "hunter2")
+print(secret.name)           # "db-password"
+print(secret.value)          # "hunter2"
+print(secret.properties.version)
+```
+
+<ParamField path="name" type="string" required>
+  The name of the secret.
+</ParamField>
+
+<ParamField path="value" type="string" required>
+  The secret value to store.
+</ParamField>
+
+<ParamField path="content_type" type="string">
+  A content type hint, e.g. `"text/plain"` or `"application/json"`.
+</ParamField>
+
+<ParamField path="enabled" type="boolean" default="True">
+  Whether the secret is enabled for use.
+</ParamField>
+
+<ParamField path="expires_on" type="datetime">
+  The date and time at which the secret expires.
+</ParamField>
+
+<ParamField path="not_before" type="datetime">
+  The date and time before which the secret is not valid.
+</ParamField>
+
+<ParamField path="tags" type="object">
+  A dictionary of string key-value pairs for custom metadata.
+</ParamField>
+
+**Returns** `KeyVaultSecret`
+
+---
+
+### get_secret
+
+Retrieves the value of a secret.
+
+```python
+secret = client.get_secret("db-password")
+print(secret.value)
+
+# Retrieve a specific version
+secret = client.get_secret("db-password", version="abc123")
+```
+
+<ParamField path="name" type="string" required>
+  The name of the secret.
+</ParamField>
+
+<ParamField path="version" type="string">
+  The version of the secret. Omit to retrieve the latest version.
+</ParamField>
+
+**Returns** `KeyVaultSecret`
+
+---
+
+### delete_secret
+
+Requests deletion of a secret. When soft-delete is enabled on the vault, this returns a poller you can await.
+
+```python
+poller = client.begin_delete_secret("db-password")
+deleted = poller.result()
+print(deleted.name)
+print(deleted.deleted_date)
+```
+
+<ParamField path="name" type="string" required>
+  The name of the secret to delete.
+</ParamField>
+
+**Returns** `LROPoller[DeletedSecret]`
+
+---
+
+### purge_deleted_secret
+
+Permanently deletes a soft-deleted secret. The vault must have soft-delete enabled.
+
+```python
+client.purge_deleted_secret("db-password")
+```
+
+<ParamField path="name" type="string" required>
+  The name of the soft-deleted secret to purge.
+</ParamField>
+
+<Warning>
+  Purging is irreversible. The secret and all its versions are permanently removed.
+</Warning>
+
+---
+
+### recover_deleted_secret
+
+Recovers a soft-deleted secret to its latest active state.
+
+```python
+poller = client.begin_recover_deleted_secret("db-password")
+recovered = poller.result()
+```
+
+<ParamField path="name" type="string" required>
+  The name of the soft-deleted secret to recover.
+</ParamField>
+
+**Returns** `LROPoller[SecretProperties]`
+
+---
+
+### list_properties_of_secrets
+
+Lists the properties of all secrets in the vault. Secret values are not included.
+
+```python
+for props in client.list_properties_of_secrets():
+    print(props.name)
+```
+
+**Returns** `ItemPaged[SecretProperties]`
+
+---
+
+### Return types
+
+#### KeyVaultSecret
+
+<ResponseField name="name" type="string">
+  The name of the secret.
+</ResponseField>
+
+<ResponseField name="value" type="string">
+  The secret value.
+</ResponseField>
+
+<ResponseField name="properties" type="SecretProperties">
+  <Expandable title="SecretProperties fields">
+    <ResponseField name="name" type="string">The secret name.</ResponseField>
+    <ResponseField name="version" type="string">The version identifier.</ResponseField>
+    <ResponseField name="vault_url" type="string">The URL of the vault that contains this secret.</ResponseField>
+    <ResponseField name="enabled" type="boolean">Whether the secret is enabled.</ResponseField>
+    <ResponseField name="expires_on" type="datetime">Expiry date and time, or `None`.</ResponseField>
+    <ResponseField name="not_before" type="datetime">Date and time before which the secret is not valid, or `None`.</ResponseField>
+    <ResponseField name="created_on" type="datetime">Creation timestamp.</ResponseField>
+    <ResponseField name="updated_on" type="datetime">Last updated timestamp.</ResponseField>
+    <ResponseField name="content_type" type="string">The content type hint, or `None`.</ResponseField>
+    <ResponseField name="tags" type="object">Dictionary of custom string tags.</ResponseField>
+  </Expandable>
+</ResponseField>
+
+---
+
+### Async client
+
+Import from `azure.keyvault.secrets.aio` for async usage. Install an async transport such as `aiohttp` first.
+
+```python
+from azure.identity.aio import DefaultAzureCredential
+from azure.keyvault.secrets.aio import SecretClient
+
+async with SecretClient(vault_url=vault_url, credential=DefaultAzureCredential()) as client:
+    secret = await client.set_secret("db-password", "hunter2")
+    async for props in client.list_properties_of_secrets():
+        print(props.name)
+```
+
+### Error handling
+
+Key Vault clients raise `azure.core.exceptions.ResourceNotFoundError` when a requested resource does not exist.
+
+```python
+from azure.core.exceptions import ResourceNotFoundError
+
+try:
+    client.get_secret("does-not-exist")
+except ResourceNotFoundError as e:
+    print(e.message)
+```
+
+  </Tab>
+  <Tab title="Keys">
+
+## KeyClient
+
+`KeyClient` creates and manages cryptographic keys. Keys can be RSA or elliptic curve (EC), and can optionally be hardware-protected using an HSM.
+
+```python
+from azure.keyvault.keys import KeyClient
+
+client = KeyClient(vault_url=vault_url, credential=credential)
+```
+
+### Constructor parameters
+
+<ParamField path="vault_url" type="string" required>
+  The URL of the Key Vault, e.g. `https://my-vault.vault.azure.net/`.
+</ParamField>
+
+<ParamField path="credential" type="object" required>
+  A credential object from `azure-identity`.
+</ParamField>
+
+---
+
+### create_key
+
+Creates a key of any supported type.
+
+```python
+from azure.keyvault.keys import KeyType
+
+key = client.create_key("my-key", KeyType.rsa)
+print(key.name)
+print(key.key_type)
+```
+
+<ParamField path="name" type="string" required>
+  The name of the key.
+</ParamField>
+
+<ParamField path="key_type" type="KeyType" required>
+  The type of key to create. Use a `KeyType` enum value: `rsa`, `ec`, `oct`, `rsa_hsm`, `ec_hsm`, or `oct_hsm`.
+</ParamField>
+
+**Returns** `KeyVaultKey`
+
+---
+
+### create_rsa_key
+
+Creates an RSA key.
+
+```python
+rsa_key = client.create_rsa_key("rsa-key", size=2048)
+print(rsa_key.name)
+print(rsa_key.key_type)
+```
+
+<ParamField path="name" type="string" required>
+  The name of the key.
+</ParamField>
+
+<ParamField path="size" type="integer">
+  The RSA key size in bits. Common values: `2048`, `3072`, `4096`.
+</ParamField>
+
+<ParamField path="hardware_protected" type="boolean" default="False">
+  Whether to store the key in an HSM.
+</ParamField>
+
+**Returns** `KeyVaultKey`
+
+---
+
+### create_ec_key
+
+Creates an elliptic curve key.
+
+```python
+ec_key = client.create_ec_key("ec-key", curve="P-256")
+print(ec_key.name)
+print(ec_key.key_type)
+```
+
+<ParamField path="name" type="string" required>
+  The name of the key.
+</ParamField>
+
+<ParamField path="curve" type="string | KeyCurveName">
+  The elliptic curve. Use a `KeyCurveName` enum value: `p_256`, `p_384`, `p_521`, or `p_256k`.
+</ParamField>
+
+<ParamField path="hardware_protected" type="boolean" default="False">
+  Whether to store the key in an HSM.
+</ParamField>
+
+**Returns** `KeyVaultKey`
+
+---
+
+### get_key
+
+Retrieves a key from the vault.
+
+```python
+key = client.get_key("my-key")
+print(key.name)
+
+# Retrieve a specific version
+key = client.get_key("my-key", version="abc123")
+```
+
+<ParamField path="name" type="string" required>
+  The name of the key.
+</ParamField>
+
+<ParamField path="version" type="string">
+  The version to retrieve. Omit for the latest.
+</ParamField>
+
+**Returns** `KeyVaultKey`
+
+---
+
+### delete_key
+
+Requests deletion of a key.
+
+```python
+poller = client.begin_delete_key("my-key")
+deleted = poller.result()
+print(deleted.name)
+print(deleted.deleted_date)
+```
+
+<ParamField path="name" type="string" required>
+  The name of the key to delete.
+</ParamField>
+
+**Returns** `LROPoller[DeletedKey]`
+
+---
+
+### list_properties_of_keys
+
+Lists properties of all keys in the vault. Key material is not included.
+
+```python
+for key_props in client.list_properties_of_keys():
+    print(key_props.name)
+```
+
+**Returns** `ItemPaged[KeyProperties]`
+
+---
+
+### rotate_key
+
+Creates a new version of the key on demand.
+
+```python
+rotated = client.rotate_key("my-key")
+print(rotated.properties.version)
+```
+
+<ParamField path="name" type="string" required>
+  The name of the key to rotate.
+</ParamField>
+
+**Returns** `KeyVaultKey`
+
+---
+
+## CryptographyClient
+
+`CryptographyClient` performs cryptographic operations using a specific key.
+
+```python
+from azure.keyvault.keys.crypto import CryptographyClient, EncryptionAlgorithm
+
+key = client.get_key("my-key")
+crypto = CryptographyClient(key, credential=credential)
+```
+
+### Operations
+
+<AccordionGroup>
+  <Accordion title="encrypt / decrypt">
+
+```python
+result = crypto.encrypt(EncryptionAlgorithm.rsa_oaep_256, b"plaintext")
+decrypted = crypto.decrypt(result.algorithm, result.ciphertext)
+```
+
+  </Accordion>
+  <Accordion title="sign / verify">
+
+```python
+from azure.keyvault.keys.crypto import SignatureAlgorithm
+import hashlib
+
+digest = hashlib.sha256(b"message").digest()
+sign_result = crypto.sign(SignatureAlgorithm.rs256, digest)
+verify_result = crypto.verify(sign_result.algorithm, digest, sign_result.signature)
+print(verify_result.is_valid)
+```
+
+  </Accordion>
+  <Accordion title="wrap_key / unwrap_key">
+
+```python
+from azure.keyvault.keys.crypto import KeyWrapAlgorithm
+
+# Wrap (encrypt) a symmetric key
+wrap_result = crypto.wrap_key(KeyWrapAlgorithm.rsa_oaep_256, b"symmetric-key-bytes")
+# Unwrap (decrypt) it
+unwrap_result = crypto.unwrap_key(wrap_result.algorithm, wrap_result.encrypted_key)
+```
+
+  </Accordion>
+</AccordionGroup>
+
+---
+
+### Enums
+
+<AccordionGroup>
+  <Accordion title="KeyType">
+
+| Value | Description |
+|-------|-------------|
+| `KeyType.rsa` | RSA key |
+| `KeyType.rsa_hsm` | RSA key stored in HSM |
+| `KeyType.ec` | Elliptic curve key |
+| `KeyType.ec_hsm` | Elliptic curve key stored in HSM |
+| `KeyType.oct` | Symmetric (octet sequence) key |
+| `KeyType.oct_hsm` | Symmetric key stored in HSM |
+
+  </Accordion>
+  <Accordion title="KeyCurveName">
+
+| Value | Curve |
+|-------|-------|
+| `KeyCurveName.p_256` | NIST P-256 |
+| `KeyCurveName.p_384` | NIST P-384 |
+| `KeyCurveName.p_521` | NIST P-521 |
+| `KeyCurveName.p_256k` | secp256k1 |
+
+  </Accordion>
+</AccordionGroup>
+
+---
+
+### Async client
+
+```python
+from azure.identity.aio import DefaultAzureCredential
+from azure.keyvault.keys.aio import KeyClient
+
+async with KeyClient(vault_url=vault_url, credential=DefaultAzureCredential()) as client:
+    rsa_key = await client.create_rsa_key("rsa-key", size=2048)
+    async for key_props in client.list_properties_of_keys():
+        print(key_props.name)
+```
+
+### Error handling
+
+```python
+from azure.core.exceptions import ResourceNotFoundError
+
+try:
+    client.get_key("does-not-exist")
+except ResourceNotFoundError as e:
+    print(e.message)
+```
+
+  </Tab>
+  <Tab title="Certificates">
+
+## CertificateClient
+
+`CertificateClient` creates and manages X.509 certificates, including their associated private keys.
+
+```python
+from azure.keyvault.certificates import CertificateClient
+
+client = CertificateClient(vault_url=vault_url, credential=credential)
+```
+
+### Constructor parameters
+
+<ParamField path="vault_url" type="string" required>
+  The URL of the Key Vault, e.g. `https://my-vault.vault.azure.net/`.
+</ParamField>
+
+<ParamField path="credential" type="object" required>
+  A credential object from `azure-identity`.
+</ParamField>
+
+---
+
+### begin_create_certificate
+
+Starts creating a certificate. Returns a long-running operation poller because certificate issuance can take time.
+
+```python
+from azure.keyvault.certificates import CertificateClient, CertificatePolicy
+
+poller = client.begin_create_certificate(
+    certificate_name="my-cert",
+    policy=CertificatePolicy.get_default()
+)
+certificate = poller.result()
+print(certificate.name)
+print(certificate.properties.version)
+print(certificate.policy.issuer_name)
+```
+
+<ParamField path="certificate_name" type="string" required>
+  The name of the certificate.
+</ParamField>
+
+<ParamField path="policy" type="CertificatePolicy" required>
+  The management policy for the certificate. Use `CertificatePolicy.get_default()` for a self-signed certificate, or construct a custom policy.
+</ParamField>
+
+<ParamField path="enabled" type="boolean" default="True">
+  Whether the certificate is enabled.
+</ParamField>
+
+<ParamField path="tags" type="object">
+  Dictionary of custom string tags.
+</ParamField>
+
+**Returns** `LROPoller[KeyVaultCertificate]`
+
+---
+
+### get_certificate
+
+Retrieves the latest version of a certificate.
+
+```python
+cert = client.get_certificate("my-cert")
+print(cert.name)
+print(cert.properties.version)
+```
+
+<ParamField path="certificate_name" type="string" required>
+  The name of the certificate.
+</ParamField>
+
+**Returns** `KeyVaultCertificate`
+
+---
+
+### get_certificate_version
+
+Retrieves a specific version of a certificate.
+
+```python
+cert = client.get_certificate_version(certificate_name="my-cert", version="v1")
+```
+
+<ParamField path="certificate_name" type="string" required>
+  The name of the certificate.
+</ParamField>
+
+<ParamField path="version" type="string" required>
+  The version identifier.
+</ParamField>
+
+**Returns** `KeyVaultCertificate`
+
+---
+
+### delete_certificate
+
+Requests deletion of a certificate.
+
+```python
+poller = client.begin_delete_certificate("my-cert")
+deleted = poller.result()
+print(deleted.name)
+print(deleted.deleted_on)
+```
+
+<ParamField path="certificate_name" type="string" required>
+  The name of the certificate to delete.
+</ParamField>
+
+**Returns** `LROPoller[DeletedCertificate]`
+
+---
+
+### list_properties_of_certificates
+
+Lists properties of all certificates in the vault.
+
+```python
+for cert_props in client.list_properties_of_certificates():
+    print(cert_props.name)
+```
+
+**Returns** `ItemPaged[CertificateProperties]`
+
+---
+
+## CertificatePolicy
+
+`CertificatePolicy` defines how a certificate is created and managed. Use `CertificatePolicy.get_default()` for a self-signed certificate, or configure a custom policy.
+
+```python
+from azure.keyvault.certificates import CertificatePolicy, CertificateContentType, WellKnownIssuerNames
+
+policy = CertificatePolicy(
+    issuer_name=WellKnownIssuerNames.self,
+    subject="CN=my-cert",
+    exportable=True,
+    key_size=2048,
+    content_type=CertificateContentType.pkcs12,
+    validity_in_months=12,
+)
+```
+
+<ParamField path="issuer_name" type="string" required>
+  The name of the certificate issuer. Use `WellKnownIssuerNames.self` for self-signed, or the name of a configured issuer.
+</ParamField>
+
+<ParamField path="subject" type="string">
+  The subject distinguished name (DN) for the certificate, e.g. `"CN=example.com"`.
+</ParamField>
+
+<ParamField path="exportable" type="boolean" default="True">
+  Whether the private key can be exported.
+</ParamField>
+
+<ParamField path="key_size" type="integer">
+  Key size in bits. Typically `2048`, `3072`, or `4096` for RSA.
+</ParamField>
+
+<ParamField path="content_type" type="CertificateContentType">
+  The media type of the certificate. `CertificateContentType.pkcs12` (PFX) or `CertificateContentType.pem`.
+</ParamField>
+
+<ParamField path="validity_in_months" type="integer">
+  The duration the certificate is valid, in months.
+</ParamField>
+
+---
+
+### Async client
+
+```python
+from azure.identity.aio import DefaultAzureCredential
+from azure.keyvault.certificates.aio import CertificateClient
+from azure.keyvault.certificates import CertificatePolicy
+
+async with CertificateClient(vault_url=vault_url, credential=DefaultAzureCredential()) as client:
+    cert = await client.create_certificate(
+        certificate_name="my-cert",
+        policy=CertificatePolicy.get_default()
+    )
+    async for cert_props in client.list_properties_of_certificates():
+        print(cert_props.name)
+```
+
+### Error handling
+
+```python
+from azure.core.exceptions import ResourceNotFoundError
+
+try:
+    client.get_certificate("does-not-exist")
+except ResourceNotFoundError as e:
+    print(e.message)
+```
+
+  </Tab>
+</Tabs>

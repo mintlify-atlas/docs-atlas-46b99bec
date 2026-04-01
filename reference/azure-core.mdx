@@ -1,0 +1,538 @@
+---
+title: "azure-core"
+description: "API reference for the azure-core package — shared exceptions, pipeline, credentials, and paging primitives used across all Azure SDK for Python libraries."
+---
+
+The `azure-core` package provides the shared foundation for all Azure SDK for Python client libraries. It defines the HTTP pipeline, credential protocols, common exceptions, and paging helpers that every SDK library builds on.
+
+```bash
+pip install azure-core
+```
+
+<Note>
+You typically don't need to install `azure-core` directly. It is installed automatically as a dependency of any Azure SDK client library.
+</Note>
+
+---
+
+## Top-level exports
+
+The following are available from `azure.core`:
+
+### `PipelineClient`
+
+A synchronous client that sends `HttpRequest` objects through a configurable pipeline of policies.
+
+```python
+from azure.core import PipelineClient
+
+client = PipelineClient(base_url="https://management.azure.com", policies=[...])
+```
+
+<ParamField path="base_url" type="str" required>
+  The base URL for the service endpoint. All requests are relative to this URL.
+</ParamField>
+
+<ParamField path="pipeline" type="Pipeline">
+  A pre-built `Pipeline` object. If omitted, a `Pipeline` is created from `policies`.
+</ParamField>
+
+<ParamField path="policies" type="list[HTTPPolicy]">
+  A list of pipeline policies to apply to each request. If omitted, the standard set of policies from the `config` object is used.
+</ParamField>
+
+<ParamField path="per_call_policies" type="HTTPPolicy | SansIOHTTPPolicy | list">
+  Policies inserted before the `RetryPolicy` in the pipeline.
+</ParamField>
+
+<ParamField path="per_retry_policies" type="HTTPPolicy | SansIOHTTPPolicy | list">
+  Policies inserted after the `RetryPolicy` in the pipeline.
+</ParamField>
+
+<ParamField path="transport" type="HttpTransport">
+  The HTTP transport to use. Defaults to `RequestsTransport`.
+</ParamField>
+
+---
+
+### `AsyncPipelineClient`
+
+The asynchronous counterpart to `PipelineClient`. Accepts the same parameters, but uses an async transport (such as `AioHttpTransport`).
+
+```python
+from azure.core import AsyncPipelineClient
+
+client = AsyncPipelineClient(base_url="https://management.azure.com", policies=[...])
+```
+
+<Note>
+Async transport support is opt-in. Install `aiohttp` to use the default async transport: `pip install aiohttp`.
+</Note>
+
+---
+
+### `MatchConditions`
+
+An enum describing HTTP conditional request semantics (based on ETags).
+
+```python
+from azure.core import MatchConditions
+```
+
+| Value | Description |
+|---|---|
+| `Unconditionally` | Matches any condition (value `1`). |
+| `IfNotModified` | Only if the target object is not modified. Maps to `etag=<specific etag>`. |
+| `IfModified` | Only if the target object has been modified. Maps to `etag!=<specific etag>`. |
+| `IfPresent` | Only if the target object exists. Maps to `etag='*'`. |
+| `IfMissing` | Only if the target object does not exist. Maps to `etag!='*'`. |
+
+---
+
+### `CaseInsensitiveEnumMeta`
+
+A metaclass that makes enum lookups case-insensitive. Use it when defining enums whose string values may arrive in varying cases from a service.
+
+```python
+from enum import Enum
+from azure.core import CaseInsensitiveEnumMeta
+
+class MyServiceState(str, Enum, metaclass=CaseInsensitiveEnumMeta):
+    RUNNING = "Running"
+    STOPPED = "Stopped"
+
+# All of these resolve to RUNNING:
+MyServiceState("running")
+MyServiceState("RUNNING")
+MyServiceState("Running")
+```
+
+---
+
+### `AzureClouds`
+
+An enum of well-known Azure cloud environments. Used to configure the `azure_cloud` global setting.
+
+| Value | Description |
+|---|---|
+| `AZURE_PUBLIC_CLOUD` | Azure Public Cloud (default). |
+| `AZURE_CHINA_CLOUD` | Azure operated by 21Vianet (China). |
+| `AZURE_US_GOVERNMENT` | Azure US Government cloud. |
+
+```python
+from azure.core import AzureClouds
+from azure.core.settings import settings
+
+settings.azure_cloud = AzureClouds.AZURE_US_GOVERNMENT
+```
+
+---
+
+## Exceptions
+
+All exceptions are importable from `azure.core.exceptions`.
+
+### Exception hierarchy
+
+```
+Exception
+└── AzureError
+    ├── ServiceRequestError
+    │   └── ServiceRequestTimeoutError
+    ├── ServiceResponseError
+    │   └── ServiceResponseTimeoutError
+    ├── StreamConsumedError
+    ├── StreamClosedError
+    ├── ResponseNotReadError
+    └── HttpResponseError
+        ├── DecodeError
+        │   └── IncompleteReadError
+        ├── ResourceExistsError
+        ├── ResourceNotFoundError
+        ├── ResourceModifiedError
+        ├── ResourceNotModifiedError
+        ├── ClientAuthenticationError
+        ├── TooManyRedirectsError
+        └── ODataV4Error
+
+ValueError
+├── SerializationError
+└── DeserializationError
+```
+
+---
+
+### `AzureError`
+
+Base exception for all Azure SDK errors.
+
+```python
+from azure.core.exceptions import AzureError
+
+try:
+    client.do_something()
+except AzureError as e:
+    print(e.message)
+    print(e.continuation_token)
+```
+
+<ResponseField name="message" type="str">
+  A string representation of the error message.
+</ResponseField>
+
+<ResponseField name="inner_exception" type="Exception | None">
+  The original exception passed via the `error` keyword argument, if any.
+</ResponseField>
+
+<ResponseField name="continuation_token" type="str | None">
+  An opaque token that can be used to resume an incomplete operation. `None` if not applicable.
+</ResponseField>
+
+<ResponseField name="exc_type" type="type | None">
+  The exception type captured from `sys.exc_info()` at the time the error was raised.
+</ResponseField>
+
+<ResponseField name="exc_value" type="BaseException | None">
+  The exception value captured from `sys.exc_info()`.
+</ResponseField>
+
+<ResponseField name="exc_msg" type="str">
+  A formatted string combining the message, exception type, and exception value.
+</ResponseField>
+
+---
+
+### `ServiceRequestError`
+
+Raised when an error occurs before a request is sent to the service. The request never left the client.
+
+```python
+from azure.core.exceptions import ServiceRequestError
+```
+
+Inherits all attributes from `AzureError`.
+
+---
+
+### `ServiceResponseError`
+
+Raised when the request was sent, but the client could not understand the response (for example, a connection timeout). These errors are generally safe to retry for idempotent operations.
+
+```python
+from azure.core.exceptions import ServiceResponseError
+```
+
+Inherits all attributes from `AzureError`.
+
+---
+
+### `HttpResponseError`
+
+Raised when the service returns a non-success HTTP status code.
+
+```python
+from azure.core.exceptions import HttpResponseError
+
+try:
+    result = client.get_resource(resource_id)
+except HttpResponseError as e:
+    print(e.status_code)
+    print(e.reason)
+    if e.error:
+        print(e.error.code)
+        print(e.error.message)
+```
+
+<ResponseField name="status_code" type="int | None">
+  The HTTP status code returned by the service.
+</ResponseField>
+
+<ResponseField name="reason" type="str | None">
+  The HTTP reason phrase (for example, `"Not Found"`).
+</ResponseField>
+
+<ResponseField name="response" type="HttpResponse | None">
+  The raw HTTP response object that triggered the exception.
+</ResponseField>
+
+<ResponseField name="error" type="ODataV4Format | None">
+  Parsed OData V4 error body, if the response contained a valid OData error JSON payload.
+
+  <Expandable title="ODataV4Format attributes">
+    <ResponseField name="code" type="str | None">
+      A service-defined error code string.
+    </ResponseField>
+    <ResponseField name="message" type="str | None">
+      Human-readable error description.
+    </ResponseField>
+    <ResponseField name="target" type="str | None">
+      The property or field that caused the error, if applicable.
+    </ResponseField>
+    <ResponseField name="details" type="list[ODataV4Format]">
+      Nested error details.
+    </ResponseField>
+    <ResponseField name="innererror" type="dict">
+      Service-defined inner error object for debugging.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+---
+
+### `ResourceNotFoundError`
+
+Raised for 404 responses or 412 responses on a `GET`/`POST` operation.
+
+```python
+from azure.core.exceptions import ResourceNotFoundError
+
+try:
+    client.get_resource("nonexistent-id")
+except ResourceNotFoundError:
+    print("Resource does not exist")
+```
+
+Inherits all attributes from `HttpResponseError`.
+
+---
+
+### `ResourceExistsError`
+
+Raised for 4xx responses when a resource already exists (such as a conflict on create). Not raised directly by the pipeline; service libraries map status codes to this type.
+
+Inherits all attributes from `HttpResponseError`.
+
+---
+
+### `ResourceModifiedError`
+
+Raised for 4xx responses, typically a `412 Conflict`, when an optimistic concurrency check fails. Not raised directly by the pipeline.
+
+Inherits all attributes from `HttpResponseError`.
+
+---
+
+### `ClientAuthenticationError`
+
+Raised for 4xx responses related to authentication failure. Not raised directly by the pipeline; credential libraries raise this type.
+
+```python
+from azure.core.exceptions import ClientAuthenticationError
+```
+
+Inherits all attributes from `HttpResponseError`.
+
+---
+
+### `TooManyRedirectsError`
+
+Raised when the maximum number of HTTP redirects is exceeded.
+
+```python
+from azure.core.exceptions import TooManyRedirectsError
+```
+
+<ResponseField name="history" type="list[RequestHistory]">
+  The list of requests and responses that led to the redirect loop.
+</ResponseField>
+
+---
+
+## Credentials
+
+Available from `azure.core.credentials`.
+
+### `TokenCredential`
+
+A `Protocol` (structural interface) that any credential object must satisfy. All credential classes in `azure-identity` implement this protocol.
+
+```python
+from azure.core.credentials import TokenCredential
+```
+
+Any object that implements `get_token(*scopes, ...)` returning an `AccessToken` satisfies this protocol.
+
+**`get_token(*scopes, claims=None, tenant_id=None, enable_cae=False, **kwargs)`**
+
+<ParamField path="scopes" type="str" required>
+  One or more OAuth 2.0 scopes to request. For example, `"https://management.azure.com/.default"`.
+</ParamField>
+
+<ParamField path="claims" type="str">
+  Additional claims required in the token, such as those returned in a claims challenge after an authorization failure.
+</ParamField>
+
+<ParamField path="tenant_id" type="str">
+  Optional tenant ID to include in the token request, for multi-tenant applications.
+</ParamField>
+
+<ParamField path="enable_cae" type="bool" default="false">
+  Whether to enable Continuous Access Evaluation (CAE) for this token request.
+</ParamField>
+
+Returns an `AccessToken`.
+
+---
+
+### `AccessToken`
+
+A named tuple representing an OAuth access token and its expiration.
+
+```python
+from azure.core.credentials import AccessToken
+
+token = credential.get_token("https://management.azure.com/.default")
+print(token.token)       # the token string
+print(token.expires_on)  # Unix timestamp (int)
+```
+
+<ResponseField name="token" type="str">
+  The access token string to include in the `Authorization: Bearer <token>` header.
+</ResponseField>
+
+<ResponseField name="expires_on" type="int">
+  The token expiration time as a Unix timestamp (seconds since epoch).
+</ResponseField>
+
+---
+
+### Other credential types
+
+| Class | Description |
+|---|---|
+| `AzureKeyCredential` | Authenticates with a static API key. Supports `update(key)` to rotate without recreating the client. |
+| `AzureSasCredential` | Authenticates with a shared access signature. Supports `update(signature)`. |
+| `AzureNamedKeyCredential` | Authenticates with a named key pair. Supports `update(name, key)`. |
+| `AccessTokenInfo` | Extended token info with `token_type` and optional `refresh_on` timestamp. |
+| `SupportsTokenInfo` | Protocol for credentials that return `AccessTokenInfo` via `get_token_info()`. |
+
+---
+
+## Pipeline
+
+Available from `azure.core.pipeline`.
+
+### `Pipeline`
+
+The core HTTP pipeline that sends a request through an ordered list of policies and a transport.
+
+```python
+from azure.core.pipeline import Pipeline
+from azure.core.pipeline.policies import RetryPolicy, UserAgentPolicy
+from azure.core.pipeline.transport import RequestsTransport
+
+pipeline = Pipeline(
+    transport=RequestsTransport(),
+    policies=[UserAgentPolicy(), RetryPolicy()],
+)
+```
+
+<ParamField path="transport" type="HttpTransport" required>
+  The transport responsible for actually sending HTTP requests.
+</ParamField>
+
+<ParamField path="policies" type="list[HTTPPolicy | SansIOHTTPPolicy]">
+  Ordered list of policies to apply on each request and response.
+</ParamField>
+
+---
+
+### `PipelineRequest`
+
+Container that carries an `HttpRequest` and a `PipelineContext` through the pipeline.
+
+<ResponseField name="http_request" type="HttpRequest">
+  The HTTP request being sent.
+</ResponseField>
+
+<ResponseField name="context" type="PipelineContext">
+  A dict-like context object for passing data between policies. The `transport` and `options` keys are protected and cannot be overwritten or deleted.
+</ResponseField>
+
+---
+
+### `PipelineResponse`
+
+Container that carries both the original `HttpRequest` and the returned `HttpResponse` through the pipeline on the way back.
+
+<ResponseField name="http_request" type="HttpRequest">
+  The original HTTP request.
+</ResponseField>
+
+<ResponseField name="http_response" type="HttpResponse">
+  The HTTP response received from the service.
+</ResponseField>
+
+<ResponseField name="context" type="PipelineContext">
+  The context object, which may be updated by policies during the response pass.
+</ResponseField>
+
+---
+
+## Paging
+
+Available from `azure.core.paging`.
+
+### `ItemPaged`
+
+An iterator over individual items in a paginated response. Handles fetching subsequent pages automatically.
+
+```python
+# Typical usage — iterate over all items across all pages
+for item in client.list_resources():
+    print(item.name)
+
+# Page-by-page iteration
+for page in client.list_resources().by_page():
+    for item in page:
+        print(item.name)
+
+# Resume from a continuation token
+pages = client.list_resources().by_page(continuation_token="<token>")
+```
+
+**`by_page(continuation_token=None)`**
+
+Returns a `PageIterator` — an iterator of pages (each page is itself an iterator of items).
+
+<ParamField path="continuation_token" type="str">
+  An opaque continuation token retrieved from a previous `PageIterator.continuation_token`. Use this to resume iteration from a specific page.
+</ParamField>
+
+---
+
+### `AsyncItemPaged`
+
+The async equivalent of `ItemPaged` for use with `async for` loops.
+
+```python
+async for item in client.list_resources():
+    print(item.name)
+
+# Page-by-page
+async for page in client.list_resources().by_page():
+    async for item in page:
+        print(item.name)
+```
+
+---
+
+## Global settings
+
+Available from `azure.core.settings`.
+
+```python
+from azure.core.settings import settings
+import logging
+
+settings.log_level = logging.DEBUG
+```
+
+| Setting | Environment variable | Default | Description |
+|---|---|---|---|
+| `log_level` | `AZURE_LOG_LEVEL` | `INFO` | Logging level for all Azure SDK libraries. |
+| `tracing_enabled` | `AZURE_TRACING_ENABLED` | Auto | Enable distributed tracing. Auto-detected based on whether a tracing implementation is configured. |
+| `tracing_implementation` | `AZURE_SDK_TRACING_IMPLEMENTATION` | `None` | Tracing backend: `"opentelemetry"`. |
+| `azure_cloud` | `AZURE_SDK_CLOUD_CONF` | `AZURE_PUBLIC_CLOUD` | The Azure cloud environment. |
+
+Settings follow a priority order from highest to lowest: immediate value → user-set value → environment variable → system hook → implicit default.

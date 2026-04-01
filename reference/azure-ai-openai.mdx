@@ -1,0 +1,309 @@
+---
+title: "Azure OpenAI"
+description: "Python SDK reference for using the OpenAI client library with Azure OpenAI Service."
+---
+
+Azure OpenAI Service provides access to OpenAI's models through Azure infrastructure with Azure authentication, regional availability, and compliance features. The official `openai` Python package includes first-class support for Azure via the `AzureOpenAI` and `AsyncAzureOpenAI` clients.
+
+<Note>
+  The `azure-openai` package in the Azure SDK for Python repository is a **test harness only**, not a separate installable library. Use the `openai` package directly to work with Azure OpenAI Service.
+</Note>
+
+## Installation
+
+```bash
+pip install openai azure-identity
+```
+
+`azure-identity` is required only if you use Azure AD token-based authentication instead of an API key.
+
+---
+
+## AzureOpenAI
+
+The synchronous Azure OpenAI client.
+
+```python
+from openai import AzureOpenAI
+
+client = AzureOpenAI(
+    azure_endpoint="https://my-resource.openai.azure.com/",
+    api_version="2024-02-01",
+    api_key="<your-api-key>",
+)
+```
+
+### Constructor parameters
+
+<ParamField path="azure_endpoint" type="string">
+  The endpoint URL of your Azure OpenAI resource, e.g. `https://my-resource.openai.azure.com/`. Can also be set via the `AZURE_OPENAI_ENDPOINT` environment variable.
+</ParamField>
+
+<ParamField path="api_version" type="string" required>
+  The API version to use, e.g. `"2024-02-01"`. Can also be set via the `OPENAI_API_VERSION` environment variable. See the Azure OpenAI documentation for supported versions.
+</ParamField>
+
+<ParamField path="api_key" type="string">
+  Your Azure OpenAI API key. Can also be set via the `AZURE_OPENAI_API_KEY` environment variable. Mutually exclusive with `azure_ad_token_provider`.
+</ParamField>
+
+<ParamField path="azure_ad_token_provider" type="callable">
+  A callable that returns a bearer token string for Azure AD authentication. Mutually exclusive with `api_key`. See [Authentication with DefaultAzureCredential](#authentication-with-defaultazurecredential).
+</ParamField>
+
+<ParamField path="azure_deployment" type="string">
+  The default deployment name to use for requests. When set, you can omit `model` from individual calls.
+</ParamField>
+
+<ParamField path="timeout" type="float | Timeout">
+  Request timeout in seconds, or an `httpx.Timeout` object.
+</ParamField>
+
+<ParamField path="max_retries" type="integer" default="2">
+  Number of times to retry failed requests.
+</ParamField>
+
+---
+
+## AsyncAzureOpenAI
+
+The async variant of the client. Drop-in replacement for `AzureOpenAI` for use in async contexts.
+
+```python
+import asyncio
+from openai import AsyncAzureOpenAI
+
+async def main():
+    client = AsyncAzureOpenAI(
+        azure_endpoint="https://my-resource.openai.azure.com/",
+        api_version="2024-02-01",
+        api_key="<your-api-key>",
+    )
+    response = await client.chat.completions.create(
+        model="gpt-4",
+        messages=[{"role": "user", "content": "Hello"}],
+    )
+    print(response.choices[0].message.content)
+
+asyncio.run(main())
+```
+
+All constructor parameters are identical to `AzureOpenAI`.
+
+---
+
+## Environment variables
+
+Configure the client with environment variables to avoid hardcoding credentials.
+
+| Variable | Description |
+|----------|-------------|
+| `AZURE_OPENAI_ENDPOINT` | Your resource endpoint URL |
+| `AZURE_OPENAI_API_KEY` | Your API key |
+| `OPENAI_API_VERSION` | The API version string |
+
+```python
+import os
+from openai import AzureOpenAI
+
+# All three values read from environment
+client = AzureOpenAI()
+```
+
+---
+
+## Chat completions
+
+Send messages to a chat model and receive a completion.
+
+```python
+response = client.chat.completions.create(
+    model="gpt-4",          # Azure deployment name
+    messages=[
+        {"role": "system", "content": "You are a helpful assistant."},
+        {"role": "user", "content": "What is the capital of France?"},
+    ],
+    temperature=0.7,
+    max_tokens=256,
+)
+
+print(response.choices[0].message.content)
+print(response.usage.total_tokens)
+```
+
+### Parameters
+
+<ParamField path="model" type="string" required>
+  The name of the Azure deployment. If `azure_deployment` was set on the client, this can be omitted.
+</ParamField>
+
+<ParamField path="messages" type="array" required>
+  A list of message objects. Each object has a `role` (`"system"`, `"user"`, or `"assistant"`) and `content` (string).
+</ParamField>
+
+<ParamField path="temperature" type="float" default="1.0">
+  Sampling temperature between `0` and `2`. Lower values make output more deterministic.
+</ParamField>
+
+<ParamField path="max_tokens" type="integer">
+  Maximum number of tokens in the completion.
+</ParamField>
+
+<ParamField path="stream" type="boolean" default="False">
+  If `True`, returns a streaming response. Iterate over chunks with a `for` loop.
+</ParamField>
+
+<ParamField path="n" type="integer" default="1">
+  Number of completion choices to generate.
+</ParamField>
+
+<ParamField path="top_p" type="float">
+  Nucleus sampling parameter. An alternative to `temperature`.
+</ParamField>
+
+**Returns** `ChatCompletion`
+
+### Streaming
+
+```python
+with client.chat.completions.create(
+    model="gpt-4",
+    messages=[{"role": "user", "content": "Tell me a story."}],
+    stream=True,
+) as stream:
+    for chunk in stream:
+        delta = chunk.choices[0].delta.content
+        if delta:
+            print(delta, end="", flush=True)
+```
+
+---
+
+## Embeddings
+
+Generate vector representations of text.
+
+```python
+response = client.embeddings.create(
+    model="text-embedding-ada-002",  # Azure deployment name
+    input="The quick brown fox",
+)
+
+vector = response.data[0].embedding
+print(len(vector))          # e.g. 1536 for ada-002
+print(response.usage.total_tokens)
+```
+
+### Parameters
+
+<ParamField path="model" type="string" required>
+  The name of the Azure embedding deployment.
+</ParamField>
+
+<ParamField path="input" type="string | string[]" required>
+  The text to embed. Pass a single string or a list of strings for batch embedding.
+</ParamField>
+
+<ParamField path="encoding_format" type="string" default="float">
+  Format of the embedding vector: `"float"` or `"base64"`.
+</ParamField>
+
+**Returns** `CreateEmbeddingResponse`
+
+---
+
+## Authentication with DefaultAzureCredential
+
+Use `DefaultAzureCredential` from `azure-identity` instead of an API key to authenticate with Azure AD. This works with managed identities in production and with local developer credentials during development.
+
+```python
+from openai import AzureOpenAI
+from azure.identity import DefaultAzureCredential, get_bearer_token_provider
+
+credential = DefaultAzureCredential()
+token_provider = get_bearer_token_provider(
+    credential,
+    "https://cognitiveservices.azure.com/.default"
+)
+
+client = AzureOpenAI(
+    azure_endpoint="https://my-resource.openai.azure.com/",
+    api_version="2024-02-01",
+    azure_ad_token_provider=token_provider,
+)
+```
+
+`get_bearer_token_provider` returns a callable that automatically acquires and caches tokens. Pass it to `azure_ad_token_provider` instead of `api_key`.
+
+<Tip>
+  In production, assign the **Cognitive Services OpenAI User** role to your managed identity on the Azure OpenAI resource. No credentials are needed in the code.
+</Tip>
+
+---
+
+## Examples
+
+<CodeGroup>
+
+```python chat_completion.py
+import os
+from openai import AzureOpenAI
+
+client = AzureOpenAI(
+    azure_endpoint=os.environ["AZURE_OPENAI_ENDPOINT"],
+    api_version=os.environ["OPENAI_API_VERSION"],
+    api_key=os.environ["AZURE_OPENAI_API_KEY"],
+)
+
+response = client.chat.completions.create(
+    model="gpt-4",
+    messages=[
+        {"role": "system", "content": "You are a helpful assistant."},
+        {"role": "user", "content": "Summarize the Azure Key Vault service in one sentence."},
+    ],
+)
+print(response.choices[0].message.content)
+```
+
+```python embeddings.py
+import os
+from openai import AzureOpenAI
+
+client = AzureOpenAI(
+    azure_endpoint=os.environ["AZURE_OPENAI_ENDPOINT"],
+    api_version=os.environ["OPENAI_API_VERSION"],
+    api_key=os.environ["AZURE_OPENAI_API_KEY"],
+)
+
+response = client.embeddings.create(
+    model="text-embedding-ada-002",
+    input=["Hello, world!", "Azure OpenAI embeddings"],
+)
+for item in response.data:
+    print(f"Index {item.index}: {len(item.embedding)} dimensions")
+```
+
+```python managed_identity.py
+import os
+from openai import AzureOpenAI
+from azure.identity import DefaultAzureCredential, get_bearer_token_provider
+
+token_provider = get_bearer_token_provider(
+    DefaultAzureCredential(),
+    "https://cognitiveservices.azure.com/.default"
+)
+
+client = AzureOpenAI(
+    azure_endpoint=os.environ["AZURE_OPENAI_ENDPOINT"],
+    api_version=os.environ["OPENAI_API_VERSION"],
+    azure_ad_token_provider=token_provider,
+)
+
+response = client.chat.completions.create(
+    model="gpt-4",
+    messages=[{"role": "user", "content": "Hello"}],
+)
+print(response.choices[0].message.content)
+```
+
+</CodeGroup>

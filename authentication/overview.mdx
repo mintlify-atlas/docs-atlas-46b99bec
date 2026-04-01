@@ -1,0 +1,250 @@
+---
+title: "Authentication overview"
+description: "Learn how to authenticate the Azure SDK for Python using azure-identity credentials, including DefaultAzureCredential, service principals, and token caching."
+---
+
+The Azure SDK for Python uses the `azure-identity` library to handle authentication. Every Azure service client accepts a credential object, which it uses to obtain Microsoft Entra ID (formerly Azure AD) access tokens automatically.
+
+## Install azure-identity
+
+```bash
+pip install azure-identity
+```
+
+Python 3.9 or later is required.
+
+## How credentials work
+
+A credential is a class that obtains access tokens on behalf of your application. You pass a credential instance when constructing any Azure service client:
+
+```python
+from azure.identity import DefaultAzureCredential
+from azure.keyvault.secrets import SecretClient
+
+credential = DefaultAzureCredential()
+client = SecretClient("https://my-vault.vault.azure.net", credential)
+```
+
+The client calls `credential.get_token()` automatically whenever it needs a fresh token. You never handle tokens directly.
+
+## Credential types
+
+<CardGroup cols={2}>
+  <Card title="DefaultAzureCredential" icon="shield-check" href="/authentication/overview#defaultazurecredential">
+    Works across local development and production Azure deployments without code changes.
+  </Card>
+  <Card title="Credential chains" icon="link" href="/authentication/credential-chains">
+    Compose multiple credentials in a custom fallback sequence with ChainedTokenCredential.
+  </Card>
+  <Card title="Managed identity" icon="server" href="/authentication/managed-identity">
+    Authenticate Azure-hosted workloads without storing secrets in your code.
+  </Card>
+  <Card title="Service principal" icon="key" href="/authentication/credential-chains#clientsecretcredential">
+    Authenticate as an app registration using a client secret or certificate.
+  </Card>
+</CardGroup>
+
+## DefaultAzureCredential
+
+`DefaultAzureCredential` is the recommended starting point for most applications. It tries a sequence of credential types in order and uses the first one that succeeds, so the same code works both locally and in production.
+
+```python
+from azure.identity import DefaultAzureCredential
+
+credential = DefaultAzureCredential()
+```
+
+### Authentication chain
+
+`DefaultAzureCredential` attempts these credential types in order:
+
+1. **EnvironmentCredential** — reads `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_CLIENT_SECRET` (or certificate vars)
+2. **WorkloadIdentityCredential** — for pods running on Kubernetes with workload identity configured
+3. **ManagedIdentityCredential** — for Azure-hosted resources (App Service, VMs, AKS, etc.)
+4. **SharedTokenCacheCredential** — shared token cache on Windows (Visual Studio sign-in)
+5. **VisualStudioCodeCredential** — uses the Azure Resources extension sign-in in VS Code
+6. **AzureCliCredential** — uses the identity from `az login`
+7. **AzurePowerShellCredential** — uses the identity from `Connect-AzAccount`
+8. **AzureDeveloperCliCredential** — uses the identity from `azd auth login`
+
+<Note>
+As of version 1.14.0, `DefaultAzureCredential` continues trying all developer credentials even if one raises an error. Deployed service credentials (1–3) stop the chain if they can attempt authentication but fail.
+</Note>
+
+### Excluding credentials from the chain
+
+Pass `exclude_*` keyword arguments to skip specific credential types:
+
+```python
+from azure.identity import DefaultAzureCredential
+
+# Skip managed identity and the Azure CLI
+credential = DefaultAzureCredential(
+    exclude_managed_identity_credential=True,
+    exclude_cli_credential=True,
+)
+```
+
+## Authentication scenarios
+
+<Tabs>
+  <Tab title="Local development">
+    Sign in with one of the supported developer tools, then use `DefaultAzureCredential` in your code.
+
+    ```bash
+    # Azure CLI
+    az login
+
+    # Azure Developer CLI
+    azd auth login
+
+    # Azure PowerShell
+    Connect-AzAccount
+    ```
+
+    ```python
+    from azure.identity import DefaultAzureCredential
+    from azure.storage.blob import BlobServiceClient
+
+    credential = DefaultAzureCredential()
+    client = BlobServiceClient(
+        "https://myaccount.blob.core.windows.net",
+        credential=credential,
+    )
+    ```
+
+    <Tip>
+    `DefaultAzureCredential` will automatically pick up your CLI sign-in. No environment variables needed for local development.
+    </Tip>
+  </Tab>
+
+  <Tab title="Production (managed identity)">
+    On Azure-hosted resources, enable managed identity on the resource and use `DefaultAzureCredential` or `ManagedIdentityCredential` directly. No secrets or credentials need to be stored.
+
+    ```python
+    from azure.identity import DefaultAzureCredential
+    from azure.keyvault.secrets import SecretClient
+
+    # Works automatically when deployed to App Service, VM, AKS, etc.
+    credential = DefaultAzureCredential()
+    client = SecretClient("https://my-vault.vault.azure.net", credential)
+    ```
+
+    See the [managed identity guide](/authentication/managed-identity) for setup instructions.
+  </Tab>
+
+  <Tab title="Service principal">
+    For CI/CD pipelines and non-Azure environments, set environment variables to configure a service principal:
+
+    ```bash
+    export AZURE_TENANT_ID="your-tenant-id"
+    export AZURE_CLIENT_ID="your-client-id"
+    export AZURE_CLIENT_SECRET="your-client-secret"
+    ```
+
+    `DefaultAzureCredential` will pick up these variables automatically via `EnvironmentCredential`. You can also construct the credential directly:
+
+    ```python
+    from azure.identity import ClientSecretCredential
+
+    credential = ClientSecretCredential(
+        tenant_id="your-tenant-id",
+        client_id="your-client-id",
+        client_secret="your-client-secret",
+    )
+    ```
+
+    <Warning>
+    Never hard-code secrets in source code. Use environment variables, Azure Key Vault references, or a secrets manager.
+    </Warning>
+  </Tab>
+</Tabs>
+
+## Environment variables
+
+`DefaultAzureCredential` and `EnvironmentCredential` read these environment variables automatically.
+
+### Service principal with secret
+
+| Variable | Value |
+|---|---|
+| `AZURE_TENANT_ID` | ID of the application's Microsoft Entra tenant |
+| `AZURE_CLIENT_ID` | ID of the Microsoft Entra application |
+| `AZURE_CLIENT_SECRET` | One of the application's client secrets |
+
+### Service principal with certificate
+
+| Variable | Required | Value |
+|---|---|---|
+| `AZURE_TENANT_ID` | Yes | ID of the Microsoft Entra tenant |
+| `AZURE_CLIENT_ID` | Yes | ID of the Microsoft Entra application |
+| `AZURE_CLIENT_CERTIFICATE_PATH` | Yes | Path to a PEM or PKCS12 certificate file including the private key |
+| `AZURE_CLIENT_CERTIFICATE_PASSWORD` | No | Password for the certificate file |
+| `AZURE_CLIENT_SEND_CERTIFICATE_CHAIN` | No | Set to `True` to send the public certificate chain (required for SNI auth) |
+
+When both secret and certificate variables are present, the client secret takes precedence.
+
+## Token caching
+
+All credentials cache tokens in memory by default. The library checks the cache before requesting a new token from Microsoft Entra ID, reducing network calls and improving performance.
+
+To persist tokens across process restarts, opt in to disk caching with `TokenCachePersistenceOptions`:
+
+```python
+from azure.identity import ClientSecretCredential, TokenCachePersistenceOptions
+
+credential = ClientSecretCredential(
+    tenant_id="your-tenant-id",
+    client_id="your-client-id",
+    client_secret="your-client-secret",
+    cache_persistence_options=TokenCachePersistenceOptions(),
+)
+```
+
+Persistent caching uses encrypted storage (DPAPI on Windows, Keychain on macOS, Keyring on Linux).
+
+<Note>
+`DefaultAzureCredential` supports in-memory caching but not persistent disk caching. Use a specific credential type if you need persistence.
+</Note>
+
+## Async credentials
+
+Use credentials from `azure.identity.aio` for async applications. Async credentials are async context managers and should be closed when no longer needed:
+
+```python
+from azure.identity.aio import DefaultAzureCredential
+from azure.keyvault.secrets.aio import SecretClient
+
+async with DefaultAzureCredential() as credential:
+    client = SecretClient("https://my-vault.vault.azure.net", credential)
+    secret = await client.get_secret("my-secret")
+```
+
+## Error handling
+
+Credentials raise `CredentialUnavailableError` when they lack the required configuration to attempt authentication. `DefaultAzureCredential` and `ChainedTokenCredential` treat this as a signal to try the next credential in the chain.
+
+Credentials raise `ClientAuthenticationError` when they attempt authentication but fail (for example, wrong secret or expired certificate):
+
+```python
+from azure.core.exceptions import ClientAuthenticationError
+from azure.identity import DefaultAzureCredential
+from azure.keyvault.secrets import SecretClient
+
+client = SecretClient("https://my-vault.vault.azure.net", DefaultAzureCredential())
+try:
+    secret = client.get_secret("secret1")
+except ClientAuthenticationError as ex:
+    print(ex.message)
+```
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Credential chains" icon="link" href="/authentication/credential-chains">
+    Build custom authentication chains with ChainedTokenCredential.
+  </Card>
+  <Card title="Managed identity" icon="server" href="/authentication/managed-identity">
+    Set up managed identity for Azure-hosted applications.
+  </Card>
+</CardGroup>

@@ -1,0 +1,349 @@
+---
+title: "Azure Event Hubs"
+description: "Send and receive events at scale using the Azure Event Hubs SDK for Python."
+---
+
+Azure Event Hubs is a highly scalable publish-subscribe service that can ingest millions of events per second and stream them to multiple consumers. Use it to collect telemetry, transmit application state, and build event-driven pipelines.
+
+## Installation
+
+```bash
+pip install azure-eventhub azure-identity
+```
+
+For checkpointing with Azure Blob Storage:
+
+```bash
+pip install azure-eventhub-checkpointstoreblob-aio  # async
+pip install azure-eventhub-checkpointstoreblob      # sync
+```
+
+## Key concepts
+
+| Concept | Description |
+|---|---|
+| **EventHubProducerClient** | Sends events to an Event Hub |
+| **EventHubConsumerClient** | Receives events from one or more partitions |
+| **EventData** | A single event—contains a body and optional properties |
+| **EventDataBatch** | A collection of events grouped for a single `send_batch` call |
+| **Partition** | An ordered sequence of events. A hub has a fixed number of partitions set at creation |
+| **Consumer group** | A named view of the event stream. Each application uses its own group |
+| **Checkpoint** | A record of the last successfully processed event offset, used to resume on restart |
+
+---
+
+## Authentication
+
+<CodeGroup>
+
+```python Connection string
+from azure.eventhub import EventHubProducerClient
+
+connection_str = (
+    "Endpoint=sb://<yournamespace>.servicebus.windows.net/;"
+    "SharedAccessKeyName=<yoursharedaccesskeyname>;"
+    "SharedAccessKey=<yoursharedaccesskey>"
+)
+producer = EventHubProducerClient.from_connection_string(
+    conn_str=connection_str,
+    eventhub_name="<eventhub-name>"
+)
+```
+
+```python DefaultAzureCredential
+from azure.eventhub import EventHubProducerClient
+from azure.identity import DefaultAzureCredential
+
+producer = EventHubProducerClient(
+    fully_qualified_namespace="<your-namespace>.servicebus.windows.net",
+    eventhub_name="<eventhub-name>",
+    credential=DefaultAzureCredential(),
+)
+```
+
+</CodeGroup>
+
+The `fully_qualified_namespace` has the format `<yournamespace>.servicebus.windows.net`.
+
+---
+
+## Sending events
+
+### Creating a batch and sending
+
+Use `create_batch` to build an `EventDataBatch`, add events with `add`, then call `send_batch`. This approach respects the maximum batch size automatically—`add` raises `ValueError` when the batch is full.
+
+```python
+from azure.eventhub import EventHubProducerClient, EventData
+from azure.identity import DefaultAzureCredential
+
+producer = EventHubProducerClient(
+    fully_qualified_namespace="<your-namespace>.servicebus.windows.net",
+    eventhub_name="<eventhub-name>",
+    credential=DefaultAzureCredential(),
+)
+
+def send_event_data_batch(producer):
+    # Without specifying partition_id or partition_key
+    # the events will be distributed to available partitions via round-robin.
+    event_data_batch = producer.create_batch()
+    event_data_batch.add(EventData("Single message"))
+    producer.send_batch(event_data_batch)
+
+with producer:
+    send_event_data_batch(producer)
+```
+
+### Partition keys
+
+Specify a `partition_key` on `create_batch` to route all events in the batch to the same partition. Events with the same key are always routed to the same partition, preserving ordering within that key.
+
+```python
+event_data_batch = producer.create_batch(partition_key="my-partition-key")
+event_data_batch.add(EventData("event 1"))
+event_data_batch.add(EventData("event 2"))
+producer.send_batch(event_data_batch)
+```
+
+To target a specific partition by ID, use `partition_id` instead:
+
+```python
+event_data_batch = producer.create_batch(partition_id="0")
+```
+
+---
+
+## Receiving events
+
+`EventHubConsumerClient.receive` invokes your callback for each event as it arrives. Pass `starting_position="-1"` to read from the beginning of the partition.
+
+```python
+import logging
+from azure.eventhub import EventHubConsumerClient
+from azure.identity import DefaultAzureCredential
+
+client = EventHubConsumerClient(
+    fully_qualified_namespace="<< EVENT HUBS FULLY QUALIFIED NAMESPACE >>",
+    eventhub_name="<< NAME OF THE EVENT HUB >>",
+    consumer_group="<< CONSUMER GROUP >>",
+    credential=DefaultAzureCredential(),
+)
+
+logger = logging.getLogger("azure.eventhub")
+logging.basicConfig(level=logging.INFO)
+
+def on_event(partition_context, event):
+    logger.info("Received event from partition {}".format(partition_context.partition_id))
+    partition_context.update_checkpoint(event)
+
+with client:
+    client.receive(
+        on_event=on_event,
+        starting_position="-1",  # "-1" is from the beginning of the partition
+    )
+```
+
+### Receiving in batches
+
+`receive_batch` triggers the callback for a group of events at once, which can improve throughput for high-volume scenarios.
+
+```python
+def on_event_batch(partition_context, events):
+    logger.info("Received event from partition {}".format(partition_context.partition_id))
+    partition_context.update_checkpoint()
+
+with client:
+    client.receive_batch(
+        on_event_batch=on_event_batch,
+        starting_position="-1",
+    )
+```
+
+---
+
+## EventData structure
+
+`EventData` wraps a single event. Set the body as `bytes` or a `str`, and attach optional application properties.
+
+```python
+from azure.eventhub import EventData
+
+# String body
+event = EventData("hello world")
+
+# Bytes body
+event = EventData(b"\x00\x01\x02")
+
+# With application properties
+event = EventData("telemetry reading")
+event.properties = {"device-id": "sensor-42", "unit": "celsius"}
+
+# Accessing received event data
+def on_event(partition_context, event):
+    print("Body:", event.body_as_str())
+    print("Properties:", event.properties)
+    print("Enqueued time:", event.enqueued_time)
+    print("Sequence number:", event.sequence_number)
+    print("Offset:", event.offset)
+```
+
+---
+
+## Checkpointing with BlobCheckpointStore
+
+Checkpoints record the last successfully processed event offset per partition. On restart, the consumer resumes from the checkpoint rather than replaying all events. `BlobCheckpointStore` persists checkpoints in Azure Blob Storage and enables automatic load balancing across multiple consumer instances.
+
+```python
+import asyncio
+from azure.eventhub.aio import EventHubConsumerClient
+from azure.eventhub.extensions.checkpointstoreblobaio import BlobCheckpointStore
+from azure.identity.aio import DefaultAzureCredential
+
+fully_qualified_namespace = "<< EVENT HUBS FULLY QUALIFIED NAMESPACE >>"
+consumer_group = "<< CONSUMER GROUP >>"
+eventhub_name = "<< NAME OF THE EVENT HUB >>"
+blob_account_url = "<< STORAGE ACCOUNT URL >>"
+container_name = "<<NAME OF THE BLOB CONTAINER>>"
+
+async def on_event(partition_context, event):
+    # Process the event, then save a checkpoint
+    await partition_context.update_checkpoint(event)
+
+async def receive(client):
+    await client.receive(
+        on_event=on_event,
+        starting_position="-1",
+    )
+
+async def main():
+    checkpoint_store = BlobCheckpointStore(
+        blob_account_url=blob_account_url,
+        container_name=container_name,
+        credential=DefaultAzureCredential()
+    )
+    client = EventHubConsumerClient(
+        fully_qualified_namespace=fully_qualified_namespace,
+        eventhub_name=eventhub_name,
+        credential=DefaultAzureCredential(),
+        consumer_group=consumer_group,
+        checkpoint_store=checkpoint_store,
+    )
+    async with client:
+        await receive(client)
+
+if __name__ == "__main__":
+    asyncio.run(main())
+```
+
+<Tip>
+Call `update_checkpoint` every N events rather than on every single event to reduce Blob Storage write costs and improve throughput.
+</Tip>
+
+---
+
+## Async sending and receiving
+
+All client types have async counterparts in `azure.eventhub.aio`. Install `aiohttp` for the async transport:
+
+```bash
+pip install aiohttp
+```
+
+<CodeGroup>
+
+```python Async send
+import asyncio
+from azure.eventhub.aio import EventHubProducerClient
+from azure.eventhub import EventData
+from azure.identity.aio import DefaultAzureCredential
+
+fully_qualified_namespace = "<< EVENT HUBS FULLY QUALIFIED NAMESPACE >>"
+eventhub_name = "<< NAME OF THE EVENT HUB >>"
+
+async def create_batch(client):
+    event_data_batch = await client.create_batch()
+    can_add = True
+    while can_add:
+        try:
+            event_data_batch.add(EventData("Message inside EventBatchData"))
+        except ValueError:
+            can_add = False  # EventDataBatch object reached max_size
+    return event_data_batch
+
+async def send():
+    client = EventHubProducerClient(
+        fully_qualified_namespace=fully_qualified_namespace,
+        eventhub_name=eventhub_name,
+        credential=DefaultAzureCredential(),
+    )
+    batch_data = await create_batch(client)
+    async with client:
+        await client.send_batch(batch_data)
+
+asyncio.run(send())
+```
+
+```python Async receive
+import logging
+import asyncio
+from azure.eventhub.aio import EventHubConsumerClient
+from azure.identity.aio import DefaultAzureCredential
+
+logger = logging.getLogger("azure.eventhub")
+logging.basicConfig(level=logging.INFO)
+
+async def on_event(partition_context, event):
+    logger.info("Received event from partition {}".format(partition_context.partition_id))
+    await partition_context.update_checkpoint(event)
+
+async def receive():
+    client = EventHubConsumerClient(
+        fully_qualified_namespace="<< EVENT HUBS FULLY QUALIFIED NAMESPACE >>",
+        eventhub_name="<< NAME OF THE EVENT HUB >>",
+        consumer_group="<< CONSUMER GROUP >>",
+        credential=DefaultAzureCredential(),
+    )
+    async with client:
+        await client.receive(
+            on_event=on_event,
+            starting_position="-1",
+        )
+
+asyncio.run(receive())
+```
+
+</CodeGroup>
+
+---
+
+## Error handling
+
+```python
+import logging
+import sys
+from azure.eventhub import EventHubProducerClient, EventHubConsumerClient
+
+# Enable AMQP-level frame logging
+handler = logging.StreamHandler(stream=sys.stdout)
+log_fmt = logging.Formatter(fmt="%(asctime)s | %(threadName)s | %(levelname)s | %(name)s | %(message)s")
+handler.setFormatter(log_fmt)
+logger = logging.getLogger("azure.eventhub")
+logger.setLevel(logging.DEBUG)
+logger.addHandler(handler)
+
+producer = EventHubProducerClient(..., logging_enable=True)
+consumer = EventHubConsumerClient(..., logging_enable=True)
+```
+
+<Warning>
+`EventHubProducerClient`, `EventHubConsumerClient`, and `EventDataBatch` are **not thread-safe**. Do not share instances across threads or coroutines. If you need concurrent sends from multiple threads, use a `threading.Lock` to serialize access to the producer and its batch.
+</Warning>
+
+Common issues:
+
+| Error | Likely cause |
+|---|---|
+| `AuthenticationError` | Invalid or expired connection string or credential |
+| `ConnectError` | Namespace does not exist or network is unreachable |
+| `EventHubError` (send) | Batch too large or partition is unavailable |
+| Duplicate events on receive | Multiple consumers reading the same partition without distinct consumer groups |

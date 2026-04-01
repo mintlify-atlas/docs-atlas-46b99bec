@@ -1,0 +1,379 @@
+---
+title: "Migration guide"
+description: "Migrate from older Azure SDK for Python packages to the current generation of client and management libraries."
+---
+
+The Azure SDK for Python was redesigned in 2019–2020. The new libraries share a common `azure-core` foundation, use `azure-identity` for authentication, and follow consistent naming and API conventions. This guide covers the most common migration paths.
+
+<Note>
+  The new libraries require **Python 3.9 or later**. If you are on an older Python version, upgrade before migrating.
+</Note>
+
+## Package naming changes
+
+The old SDK bundled many services into large packages. The new SDK splits each service into its own focused package.
+
+| Old package | New package |
+|---|---|
+| `azure-storage` | `azure-storage-blob`, `azure-storage-queue`, `azure-storage-file-share` |
+| `azure-keyvault` | `azure-keyvault-secrets`, `azure-keyvault-keys`, `azure-keyvault-certificates` |
+| `azure-common` | `azure-identity` (for credentials) |
+| `azure-mgmt-*` (old) | `azure-mgmt-*` (new, same names — see [management migration](#management-library-migration)) |
+
+Install new packages individually:
+
+```bash
+pip install azure-storage-blob azure-identity
+pip install azure-keyvault-secrets azure-identity
+```
+
+---
+
+## Authentication migration
+
+The old SDK used `azure-common` credentials such as `ServicePrincipalCredentials`. These are incompatible with the new client libraries — passing an old credential to a new client raises `AttributeError: 'ServicePrincipalCredentials' object has no attribute 'get_token'`.
+
+The new SDK uses `azure-identity`, which provides a rich set of credential types including `DefaultAzureCredential` for automatic environment detection.
+
+### Service principal (client secret)
+
+<CodeGroup>
+
+```python Before (azure-common)
+from azure.common.credentials import ServicePrincipalCredentials
+
+credential = ServicePrincipalCredentials(
+    client_id,
+    client_secret,
+    tenant=tenant_id
+)
+```
+
+```python After (azure-identity)
+from azure.identity import ClientSecretCredential
+
+credential = ClientSecretCredential(
+    tenant_id,
+    client_id,
+    client_secret
+)
+```
+
+</CodeGroup>
+
+### Azure CLI authentication
+
+<CodeGroup>
+
+```python Before (azure-common)
+from azure.common.client_factory import get_client_from_cli_profile
+from azure.mgmt.resource import SubscriptionClient
+
+subscription_client = get_client_from_cli_profile(SubscriptionClient)
+```
+
+```python After (azure-identity)
+from azure.identity import AzureCliCredential
+from azure.mgmt.resource import SubscriptionClient
+
+credential = AzureCliCredential()
+subscription_client = SubscriptionClient(credential)
+```
+
+</CodeGroup>
+
+### ADAL / OAuth token (Storage example)
+
+<CodeGroup>
+
+```python Before (adal + azure.storage.common)
+from azure.storage.common import TokenCredential
+import adal
+
+context = adal.AuthenticationContext(
+    "{}/{}".format("<auth_endpoint>", "<tenant_id>"),
+    api_version=None,
+    validate_authority=True
+)
+token = context.acquire_token_with_client_credentials(
+    "https://storage.azure.com",
+    "<app_id>",
+    "<app_secret>"
+)["accessToken"]
+token_credential = TokenCredential(token)
+
+service = BlockBlobService("<storage_account_name>", token_credential=token_credential)
+```
+
+```python After (azure-identity)
+from azure.identity import ClientSecretCredential
+from azure.storage.blob import BlobServiceClient
+
+token_credential = ClientSecretCredential(
+    "<tenant_id>",
+    "<app_id>",
+    "<app_secret>"
+)
+
+blob_service_client = BlobServiceClient(
+    "https://<my-storage-account-name>.blob.core.windows.net",
+    credential=token_credential
+)
+```
+
+</CodeGroup>
+
+### File-based / JSON credentials
+
+`azure-common` supported `get_client_from_json_dict` and `get_client_from_auth_file`. These are not available in `azure-identity`. If you cannot immediately stop using a credential file, read it manually and construct a `ClientSecretCredential`:
+
+```python
+import json
+from azure.identity import ClientSecretCredential
+from azure.mgmt.keyvault import KeyVaultManagementClient
+
+with open("credentials.json") as f:
+    creds = json.load(f)
+
+credential = ClientSecretCredential(
+    tenant_id=creds["tenantId"],
+    client_id=creds["clientId"],
+    client_secret=creds["clientSecret"],
+    authority=creds["activeDirectoryEndpointUrl"]
+)
+client = KeyVaultManagementClient(
+    credential,
+    creds["subscriptionId"],
+    base_url=creds["resourceManagerEndpointUrl"],
+    credential_scopes=["{}/.default".format(creds["resourceManagerEndpointUrl"])]
+)
+```
+
+<Warning>
+  Never commit credential files to version control. Add them to `.gitignore` immediately.
+</Warning>
+
+### DefaultAzureCredential (recommended for new code)
+
+`DefaultAzureCredential` automatically tries a chain of credential types — environment variables, managed identity, Azure CLI, and more — so the same code works in local development and in production without changes.
+
+```python
+from azure.identity import DefaultAzureCredential
+from azure.storage.blob import BlobServiceClient
+
+credential = DefaultAzureCredential()
+client = BlobServiceClient(
+    "https://<account>.blob.core.windows.net",
+    credential=credential
+)
+```
+
+See the [troubleshooting guide](/guides/troubleshooting) if `DefaultAzureCredential` fails to pick up the right credential.
+
+---
+
+## Storage Blob migration (v2.x → v12.x)
+
+The old storage library exposed three separate service classes. Version 12 introduces a hierarchy of purpose-built clients.
+
+### Client class mapping
+
+| Old class (≤ 2.x) | New class (v12) |
+|---|---|
+| `BlockBlobService` | `BlobServiceClient` |
+| `PageBlobService` | `ContainerClient` |
+| `AppendBlobService` | `BlobClient` |
+
+### Instantiation with account key
+
+<CodeGroup>
+
+```python Before (v2.x)
+from azure.storage.blob import BlockBlobService
+
+service = BlockBlobService(
+    "<storage-account-name>",
+    "<account-access-key>",
+    endpoint_suffix="<endpoint_suffix>"
+)
+```
+
+```python After (v12)
+from azure.storage.blob import BlobServiceClient
+
+service = BlobServiceClient(
+    account_url="https://<my-storage-account-name>.blob.core.windows.net/",
+    credential={
+        "account_name": "<storage-account-name>",
+        "account_key": "<account-access-key>"
+    }
+)
+```
+
+</CodeGroup>
+
+### Downloading a blob
+
+<CodeGroup>
+
+```python Before (v2.x)
+from azure.storage.blob import BlockBlobService
+
+service = BlockBlobService("<storage-account-name>", "<account-access-key>")
+blob_object = service.get_blob_to_text("<container_name>", "<blob_name>")
+text_content = blob_object.content
+```
+
+```python After (v12)
+from azure.storage.blob import BlobServiceClient
+
+service_client = BlobServiceClient(
+    account_url="https://<my-storage-account-name>.blob.core.windows.net/",
+    credential={"account_name": "<storage-account-name>", "account_key": "<account-access-key>"}
+)
+blob_client = service_client.get_blob_client("<container_name>", "<blob_name>")
+stream_downloader = blob_client.download_blob(max_concurrency=2, encoding="UTF-8")
+text_content = stream_downloader.readall()
+```
+
+</CodeGroup>
+
+### SAS token generation
+
+In v2.x, SAS generation was a class method on the service client. In v12 it is a standalone function imported directly from the package.
+
+<CodeGroup>
+
+```python Before (v2.x)
+from azure.storage.blob import BlockBlobService
+from azure.storage.common import ResourceTypes, AccountPermissions
+from datetime import datetime, timedelta
+
+service = BlockBlobService("<storage-account-name>", "<account-access-key>")
+token = service.generate_account_shared_access_signature(
+    ResourceTypes.CONTAINER,
+    AccountPermissions.READ,
+    datetime.utcnow() + timedelta(hours=1),
+)
+sas_service = BlockBlobService(
+    account_name="<storage-account-name>",
+    sas_token=token,
+)
+```
+
+```python After (v12)
+from datetime import datetime, timedelta
+from azure.storage.blob import (
+    BlobServiceClient,
+    generate_account_sas,
+    ResourceTypes,
+    AccountSasPermissions,
+)
+
+sas_token = generate_account_sas(
+    account_name="<storage-account-name>",
+    account_key="<account-access-key>",
+    resource_types=ResourceTypes(service=True),
+    permission=AccountSasPermissions(read=True),
+    expiry=datetime.utcnow() + timedelta(hours=1)
+)
+blob_service_client = BlobServiceClient(
+    account_url="https://<my_account_name>.blob.core.windows.net",
+    credential=sas_token
+)
+```
+
+</CodeGroup>
+
+### Key API renames
+
+| Old method | New method | New client |
+|---|---|---|
+| `get_blob_to_path` / `get_blob_to_bytes` / `get_blob_to_text` | `download_blob` | `BlobClient` |
+| `create_blob_from_path` / `create_blob_from_bytes` / `create_blob_from_text` | `upload_blob` | `BlobClient` |
+| `generate_account_shared_access_signature` | `generate_account_sas` | standalone function |
+| `generate_container_shared_access_signature` | `generate_container_sas` | standalone function |
+| `generate_blob_shared_access_signature` | `generate_blob_sas` | standalone function |
+| `get_blob_service_stats` | `get_service_stats` | `BlobServiceClient` |
+| `set_blob_service_properties` | `set_service_properties` | `BlobServiceClient` |
+| `get_container_acl` | `get_container_access_policy` | `ContainerClient` |
+| `set_container_acl` | `set_container_access_policy` | `ContainerClient` |
+| `snapshot_blob` | `create_snapshot` | `BlobClient` |
+| `copy_blob` | `start_copy_from_url` | `BlobClient` |
+| `put_block` | `stage_block` | `BlobClient` |
+| `put_block_list` | `commit_block_list` | `BlobClient` |
+
+---
+
+## Management library migration
+
+The new management libraries (`azure-mgmt-*` ≥ 15.0.0 for most services) require credentials from `azure-identity` rather than `azure-common`. The client constructor signature is also different.
+
+<CodeGroup>
+
+```python Before (old azure-mgmt-resource)
+from azure.common.credentials import ServicePrincipalCredentials
+from azure.mgmt.resource import SubscriptionClient
+
+credential = ServicePrincipalCredentials(
+    client_id, client_secret, tenant=tenant_id
+)
+subscription_client = SubscriptionClient(credential)
+```
+
+```python After (new azure-mgmt-resource ≥ 15.0.0)
+from azure.identity import ClientSecretCredential
+from azure.mgmt.resource import SubscriptionClient
+
+credential = ClientSecretCredential(tenant_id, client_id, client_secret)
+subscription_client = SubscriptionClient(credential)
+```
+
+</CodeGroup>
+
+<Note>
+  The credential is now the **first** positional argument for management clients, followed by the subscription ID where applicable. Review each library's README for its exact constructor signature.
+</Note>
+
+---
+
+## Paging behavior
+
+Old libraries often returned plain lists. New libraries return **paged iterators** that lazily fetch pages on demand. Iterating them works the same way, but you cannot index directly.
+
+```python
+# New SDK — iterate the pager
+blobs = container_client.list_blobs()
+for blob in blobs:
+    print(blob.name)
+
+# Collect all items into a list if you need random access
+blob_list = list(container_client.list_blobs())
+```
+
+---
+
+## Async support
+
+Version 12 and later of all new SDK libraries ship with async counterparts. Import from the `aio` sub-module:
+
+```python
+import asyncio
+from azure.storage.blob.aio import BlobServiceClient
+from azure.identity.aio import DefaultAzureCredential
+
+async def main():
+    credential = DefaultAzureCredential()
+    async with BlobServiceClient(
+        "https://<account>.blob.core.windows.net",
+        credential=credential
+    ) as client:
+        async for blob in client.get_container_client("mycontainer").list_blobs():
+            print(blob.name)
+
+asyncio.run(main())
+```
+
+<Tip>
+  Always close async clients (or use them as async context managers) to avoid resource leaks.
+</Tip>

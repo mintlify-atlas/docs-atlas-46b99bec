@@ -1,0 +1,273 @@
+---
+title: "Telemetry and observability"
+description: "Learn what data the Azure SDK for Python collects, how to disable telemetry, and how to configure logging, distributed tracing with OpenTelemetry, and Azure Monitor integration."
+---
+
+The Azure SDK for Python is instrumented for observability at multiple levels: User-Agent telemetry, Python standard logging, and distributed tracing via OpenTelemetry.
+
+---
+
+## What the SDK collects
+
+### User-Agent header
+
+Every HTTP request sent by an Azure SDK client includes a `User-Agent` header. This header identifies the SDK package name, version, and Python runtime version. Microsoft uses this information to understand SDK adoption and improve product quality.
+
+Example header value:
+
+```
+azsdk-python-storage-blob/12.19.0 Python/3.11.4 (Linux-5.15.0-x86_64)
+```
+
+This telemetry is **on by default**. See [disabling telemetry](#disabling-telemetry) below if you need to opt out.
+
+For the full telemetry policy specification, see the [Azure SDK Telemetry Guidelines](https://azure.github.io/azure-sdk/general_azurecore.html#telemetry-policy).
+
+### Operation telemetry
+
+When distributed tracing is enabled (see [OpenTelemetry integration](#opentelemetry-integration)), the SDK emits spans for each service operation. These spans include:
+
+- The HTTP method and URL
+- The response status code
+- The service namespace and operation name
+
+No request or response body content is included in spans.
+
+---
+
+## Disabling telemetry
+
+To disable the User-Agent header (and the telemetry it carries), define a `NoUserAgentPolicy` subclass and pass it to the client constructor. Repeat this for every client you instantiate.
+
+```python
+import os
+from azure.identity import ManagedIdentityCredential
+from azure.storage.blob import BlobServiceClient
+from azure.core.pipeline.policies import UserAgentPolicy
+
+mi_credential = ManagedIdentityCredential()
+account_url = "https://<storageaccountname>.blob.core.windows.net"
+
+class NoUserAgentPolicy(UserAgentPolicy):
+    def on_request(self, request):
+        pass  # Do not set User-Agent header
+
+blob_service_client = BlobServiceClient(
+    account_url,
+    credential=mi_credential,
+    user_agent_policy=NoUserAgentPolicy()
+)
+```
+
+<Note>
+  You can also append a custom application identifier to the User-Agent header without disabling it entirely. Set the `AZURE_HTTP_USER_AGENT` environment variable or pass `user_agent` to the client constructor.
+</Note>
+
+```bash
+export AZURE_HTTP_USER_AGENT="my-app/1.0"
+```
+
+---
+
+## Logging
+
+The SDK uses the standard Python `logging` library. All loggers are under the `azure` namespace.
+
+### Log levels
+
+| Level | What is logged |
+|---|---|
+| `WARNING` (default) | Retries and other warnings |
+| `INFO` | Basic HTTP session info: URLs, response codes, headers |
+| `DEBUG` | Full request/response bodies and **unredacted** headers |
+
+### Enabling logging
+
+```python
+import logging
+import sys
+
+logger = logging.getLogger("azure")
+logger.setLevel(logging.DEBUG)
+
+handler = logging.StreamHandler(stream=sys.stdout)
+logger.addHandler(handler)
+```
+
+### AZURE_LOG_LEVEL environment variable
+
+Set the log level before your application starts. Accepted values are `CRITICAL`, `ERROR`, `WARNING`, `INFO`, and `DEBUG` (case-insensitive).
+
+```bash
+export AZURE_LOG_LEVEL=DEBUG
+```
+
+### Per-operation verbose logging
+
+Enable detailed logging for a single call without changing the global log level:
+
+```python
+# Log request/response details for this one call only
+secret = client.get_secret("my-secret", logging_enable=True)
+```
+
+### HTTP request/response logging format
+
+By default, the `HttpLoggingPolicy` emits a single combined log record per request/response pair. To emit separate records (useful with structured logging systems), set:
+
+```bash
+export AZURE_SDK_LOGGING_MULTIRECORD=1
+```
+
+<Warning>
+  `DEBUG` level logs include unredacted headers, which may contain authorization tokens. Never write `DEBUG` logs to shared or persistent storage in production.
+</Warning>
+
+### Filtering to a specific client
+
+To log only a specific service:
+
+```python
+import logging
+
+# Log only azure-storage-blob, not the whole SDK
+logger = logging.getLogger("azure.storage.blob")
+logger.setLevel(logging.DEBUG)
+```
+
+---
+
+## OpenTelemetry integration
+
+The Azure SDK supports distributed tracing through OpenTelemetry. When enabled, each service operation is recorded as a span and propagated through the OpenTelemetry context.
+
+### Environment variables for tracing
+
+| Variable | Description | Default |
+|---|---|---|
+| `AZURE_TRACING_ENABLED` | Enable or disable distributed tracing (`true`/`false`) | Auto-detected |
+| `AZURE_SDK_TRACING_IMPLEMENTATION` | Which tracing plugin to use (currently only `opentelemetry`) | None |
+
+### Option 1: Azure Monitor OpenTelemetry Distro (recommended)
+
+If you are sending telemetry to Azure Monitor / Application Insights, the [Azure Monitor OpenTelemetry Distro](https://pypi.org/project/azure-monitor-opentelemetry) configures Azure SDK tracing automatically.
+
+```bash
+pip install azure-monitor-opentelemetry
+```
+
+```python
+from azure.monitor.opentelemetry import configure_azure_monitor
+from opentelemetry import trace
+from azure.storage.blob import BlobServiceClient
+from azure.identity import DefaultAzureCredential
+
+# Configure Azure Monitor — this also enables Azure SDK tracing
+configure_azure_monitor(
+    connection_string="<your-application-insights-connection-string>"
+)
+
+tracer = trace.get_tracer(__name__)
+
+with tracer.start_as_current_span("MyApplication"):
+    client = BlobServiceClient(
+        "https://<account>.blob.core.windows.net",
+        credential=DefaultAzureCredential()
+    )
+    client.create_container("my-container")  # This call is traced automatically
+```
+
+### Option 2: Generic OpenTelemetry provider
+
+Use this approach when exporting traces to a provider other than Azure Monitor (Jaeger, OTLP, Zipkin, etc.).
+
+<Steps>
+
+<Step title="Install the tracing plugin">
+
+```bash
+pip install azure-core-tracing-opentelemetry
+```
+
+</Step>
+
+<Step title="Configure the tracing implementation">
+
+Either set the environment variable:
+
+```bash
+export AZURE_SDK_TRACING_IMPLEMENTATION=opentelemetry
+```
+
+Or set it in code (must be done before creating any SDK client):
+
+```python
+from azure.core.settings import settings
+settings.tracing_implementation = "opentelemetry"
+```
+
+</Step>
+
+<Step title="Configure OpenTelemetry and use Azure clients">
+
+```python
+from azure.core.settings import settings
+settings.tracing_implementation = "opentelemetry"
+
+from opentelemetry import trace
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import ConsoleSpanExporter, SimpleSpanProcessor
+
+# Set up a simple console exporter for local development
+exporter = ConsoleSpanExporter()
+trace.set_tracer_provider(TracerProvider())
+trace.get_tracer_provider().add_span_processor(SimpleSpanProcessor(exporter))
+
+# Use Azure SDK clients as normal — spans are created automatically
+from azure.storage.blob import BlobServiceClient
+from azure.identity import DefaultAzureCredential
+
+tracer = trace.get_tracer(__name__)
+with tracer.start_as_current_span("MyApplication"):
+    client = BlobServiceClient(
+        "https://<account>.blob.core.windows.net",
+        credential=DefaultAzureCredential()
+    )
+    client.create_container("my-container")  # Traced automatically
+```
+
+</Step>
+
+</Steps>
+
+### HTTP instrumentation
+
+When the `azure-core-tracing-opentelemetry` plugin is active, HTTP requests made by Azure SDK clients are instrumented via the `DistributedTracingPolicy`. Automatic HTTP instrumentation from other libraries (such as `opentelemetry-requests-instrumentation`) is suppressed for Azure SDK calls to prevent duplicate spans.
+
+---
+
+## Environment variable reference
+
+| Variable | Description | Default |
+|---|---|---|
+| `AZURE_LOG_LEVEL` | SDK-wide log level (`DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`) | `INFO` |
+| `AZURE_TRACING_ENABLED` | Enable/disable distributed tracing | Auto-detected |
+| `AZURE_SDK_TRACING_IMPLEMENTATION` | Tracing plugin (`opentelemetry`) | None |
+| `AZURE_HTTP_USER_AGENT` | Custom string appended to the User-Agent header | None |
+| `AZURE_SDK_LOGGING_MULTIRECORD` | Log HTTP request and response as separate records | Disabled |
+
+Environment variables are lower priority than values set programmatically. The full priority order is:
+
+1. Values passed directly when retrieving a setting
+2. Values assigned via `settings.<name> = value`
+3. Environment variables
+4. OS-level system settings
+5. Implicit defaults
+
+---
+
+## Privacy and data collection
+
+The SDK sends telemetry (User-Agent headers) to Microsoft by default. Microsoft uses this data to improve the SDK. You can opt out at any time using the `NoUserAgentPolicy` approach described in [disabling telemetry](#disabling-telemetry).
+
+For the Microsoft privacy statement, see [https://go.microsoft.com/fwlink/?LinkID=824704](https://go.microsoft.com/fwlink/?LinkID=824704).

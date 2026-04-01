@@ -1,0 +1,314 @@
+---
+title: "HTTP Pipeline"
+description: "Understand how the Azure SDK HTTP pipeline works, how policies are ordered and configured, and how to write custom policies."
+---
+
+The HTTP pipeline is the core mechanism that every Azure SDK client uses to send requests. Instead of calling an HTTP transport directly, a client sends requests through a chain of _policies_ that can inspect, modify, retry, log, or authenticate each request before it reaches the network.
+
+## What the pipeline is and why it exists
+
+Each Azure SDK client builds a `Pipeline` object during construction. When you call a method like `client.get_blob(...)`, the client creates an `HttpRequest` and passes it to `pipeline.run()`. The request travels through each policy in sequence. The final node in the chain is the HTTP transport, which sends the actual network call and returns a response. The response then travels back through the same chain in reverse.
+
+This design makes it possible to add cross-cutting concerns — retries, logging, authentication, tracing — without modifying the transport or any individual client method.
+
+```python
+from azure.core.pipeline import Pipeline
+from azure.core.rest import HttpRequest
+from azure.core.pipeline.transport import RequestsTransport
+from azure.core.pipeline.policies import (
+    UserAgentPolicy,
+    HeadersPolicy,
+    RetryPolicy,
+    RedirectPolicy,
+    BearerTokenCredentialPolicy,
+    ContentDecodePolicy,
+    NetworkTraceLoggingPolicy,
+    ProxyPolicy,
+)
+
+class MyServiceClient:
+    def __init__(self, credential, **kwargs):
+        transport = kwargs.get("transport", RequestsTransport(**kwargs))
+        policies = [
+            UserAgentPolicy("my-service/1.0", **kwargs),
+            HeadersPolicy({"x-custom-header": "value"}, **kwargs),
+            BearerTokenCredentialPolicy(credential, "https://myservice.azure.com/.default", **kwargs),
+            ContentDecodePolicy(),
+            ProxyPolicy(**kwargs),
+            RedirectPolicy(**kwargs),
+            RetryPolicy(**kwargs),
+            NetworkTraceLoggingPolicy(**kwargs),
+        ]
+        self._pipeline = Pipeline(transport, policies=policies)
+
+    def get_resource(self, resource_id, **kwargs):
+        request = HttpRequest("GET", f"/resources/{resource_id}")
+        response = self._pipeline.run(request, **kwargs)
+        return response.http_response
+```
+
+## Pipeline policies
+
+Policies fall into two categories based on their base class.
+
+<CardGroup cols={2}>
+  <Card title="SansIOHTTPPolicy" icon="pen-nib">
+    Modifies or annotates the request based on HTTP rules. Works in both synchronous and asynchronous pipelines. Implement `on_request`, `on_response`, and/or `on_exception`.
+  </Card>
+  <Card title="HTTPPolicy / AsyncHTTPPolicy" icon="arrows-rotate">
+    Has full control over the HTTP workflow. Must call `self.next.send(request)` explicitly. Use this for stateful policies like retry and redirect.
+  </Card>
+</CardGroup>
+
+### Built-in SansIO policies
+
+| Policy | Purpose |
+|--------|---------|
+| `HeadersPolicy` | Adds custom headers to every request |
+| `UserAgentPolicy` | Sets the `User-Agent` header with SDK version info |
+| `NetworkTraceLoggingPolicy` | Logs full request and response bodies (not redacted) |
+| `HttpLoggingPolicy` | Logs HTTP requests and responses with sensitive data redacted |
+| `ContentDecodePolicy` | Decodes unstreamed response content; required in most pipelines |
+| `ProxyPolicy` | Configures proxy settings |
+| `CustomHookPolicy` | Invokes callbacks on request and response |
+| `DistributedTracingPolicy` | Creates spans for Azure calls |
+
+### Built-in HTTP policies
+
+| Policy | Purpose |
+|--------|---------|
+| `RetryPolicy` / `AsyncRetryPolicy` | Retries failed requests with backoff |
+| `RedirectPolicy` / `AsyncRedirectPolicy` | Follows HTTP redirects |
+
+## Policy ordering: per-call vs per-retry
+
+When building a pipeline with `PipelineClient`, you can inject custom policies at two positions:
+
+- **`per_call_policies`** — inserted _before_ `RetryPolicy`. These policies run once per method call. Use this for things like adding a correlation ID to every outgoing request.
+- **`per_retry_policies`** — inserted _after_ `RetryPolicy`. These policies run on every attempt, including retries. Use this for authentication, since a retried request may need a fresh token.
+
+```python
+from azure.core import PipelineClient
+from azure.core.pipeline.policies import SansIOHTTPPolicy
+
+class CorrelationIdPolicy(SansIOHTTPPolicy):
+    def on_request(self, request):
+        request.http_request.headers["x-correlation-id"] = "abc-123"
+
+class FreshnessPolicy(SansIOHTTPPolicy):
+    def on_request(self, request):
+        # Runs on every retry attempt
+        request.http_request.headers["x-request-timestamp"] = str(time.time())
+
+client = PipelineClient(
+    base_url="https://myservice.azure.com",
+    per_call_policies=[CorrelationIdPolicy()],
+    per_retry_policies=[FreshnessPolicy()],
+)
+```
+
+<Note>
+If you pass `per_retry_policies` but your pipeline has no `RetryPolicy`, a `ValueError` is raised at construction time.
+</Note>
+
+## Configuring retry behavior
+
+`RetryPolicy` is an `HTTPPolicy` subclass. Its defaults are:
+
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `retry_total` | `10` | Total retries allowed; takes precedence over other counts |
+| `retry_connect` | `3` | Connection-error retries |
+| `retry_read` | `3` | Read-error retries |
+| `retry_status` | `3` | Bad-status-code retries |
+| `retry_backoff_factor` | `0.8` | Multiplier for exponential backoff sleep |
+| `retry_backoff_max` | `120` | Maximum backoff in seconds |
+| `retry_mode` | `Exponential` | `Exponential` or `Fixed` |
+| `timeout` | `604800` | Total operation timeout in seconds (7 days) |
+
+The default retry status codes are `408`, `429`, `500`, `502`, `503`, and `504`. You can add additional codes:
+
+```python
+from azure.core.pipeline.policies import RetryPolicy
+
+# Configure at client construction — applies to all requests
+retry_policy = RetryPolicy(
+    retry_total=5,
+    retry_backoff_factor=0.5,
+    retry_mode="fixed",
+    retry_on_status_codes=[409],  # also retry on 409 Conflict
+)
+
+# Or pass kwargs directly to the client constructor
+client = MyServiceClient(
+    credential,
+    retry_total=3,
+    retry_backoff_factor=1.0,
+)
+
+# Override for a single request
+response = client.get_resource("my-id", retry_total=0)
+```
+
+To disable retries entirely:
+
+```python
+from azure.core.pipeline.policies import RetryPolicy
+
+retry_policy = RetryPolicy.no_retries()
+```
+
+## Configuring logging
+
+There are two logging policies:
+
+- **`NetworkTraceLoggingPolicy`** — logs the full, unredacted request and response body. Opt-in per operation via `logging_enable=True`.
+- **`HttpLoggingPolicy`** — logs a redacted version. Active by default when `DEBUG` level logging is enabled.
+
+Azure SDK loggers use a dot-separated hierarchy under `azure`. Configure them through Python's standard `logging` module:
+
+```python
+import logging
+import sys
+
+# Enable DEBUG-level logs for all Azure SDK libraries
+azure_logger = logging.getLogger("azure")
+azure_logger.setLevel(logging.DEBUG)
+azure_logger.addHandler(logging.StreamHandler(stream=sys.stdout))
+
+# Suppress verbose identity/token logs
+identity_logger = logging.getLogger("azure.identity")
+identity_logger.setLevel(logging.ERROR)
+
+# Suppress the redacted HTTP logs so only unredacted logs appear
+# when logging_enable=True is passed to a client
+http_logger = logging.getLogger("azure.core.pipeline.policies.http_logging_policy")
+http_logger.setLevel(logging.ERROR)
+```
+
+Enable unredacted logging per operation:
+
+```python
+response = client.get_resource("my-id", logging_enable=True)
+```
+
+Or enable it for all requests on a client:
+
+```python
+client = MyServiceClient(credential, logging_enable=True)
+```
+
+## Custom policies
+
+### SansIOHTTPPolicy
+
+Use `SansIOHTTPPolicy` when your policy only needs to read or modify the request/response headers or body. It works in both sync and async pipelines.
+
+```python
+from azure.core.pipeline.policies import SansIOHTTPPolicy
+
+class AddTimestampPolicy(SansIOHTTPPolicy):
+    """Adds an x-timestamp header to every outgoing request."""
+
+    def on_request(self, request):
+        import time
+        request.http_request.headers["x-timestamp"] = str(int(time.time()))
+
+    def on_response(self, request, response):
+        # Optionally inspect the response
+        status = response.http_response.status_code
+        print(f"Response status: {status}")
+
+    def on_exception(self, request):
+        # Called if an exception propagates through this policy
+        print("Request failed with an exception")
+```
+
+### HTTPPolicy (sync) and AsyncHTTPPolicy (async)
+
+Use `HTTPPolicy` when your policy needs to control the retry loop, inspect both the request and response together, or maintain state between attempts. You must call `self.next.send(request)` to forward the request.
+
+```python
+from azure.core.pipeline.policies import HTTPPolicy, AsyncHTTPPolicy
+
+class TokenRefreshPolicy(HTTPPolicy):
+    """Re-fetches a token if the response returns 401."""
+
+    def send(self, request):
+        response = self.next.send(request)
+        if response.http_response.status_code == 401:
+            # Refresh token and retry once
+            request.http_request.headers["Authorization"] = f"Bearer {self._get_fresh_token()}"
+            response = self.next.send(request)
+        return response
+
+    def _get_fresh_token(self):
+        # ... fetch a new token
+        return "new-token"
+
+
+class AsyncTokenRefreshPolicy(AsyncHTTPPolicy):
+    async def send(self, request):
+        response = await self.next.send(request)
+        if response.http_response.status_code == 401:
+            request.http_request.headers["Authorization"] = f"Bearer {await self._get_fresh_token()}"
+            response = await self.next.send(request)
+        return response
+
+    async def _get_fresh_token(self):
+        return "new-token"
+```
+
+## Transport layer
+
+The transport is the last policy in the chain. It performs the actual network call.
+
+<Tabs>
+  <Tab title="Synchronous (requests)">
+    ```python
+    from azure.core.pipeline.transport import RequestsTransport
+    import requests
+
+    # Default synchronous transport
+    transport = RequestsTransport()
+
+    # Custom connection pool
+    session = requests.Session()
+    adapter = requests.adapters.HTTPAdapter(pool_connections=10, pool_maxsize=10)
+    session.mount("https://", adapter)
+
+    # Pass session_owner=False to manage the session yourself
+    transport = RequestsTransport(session=session, session_owner=False)
+    # When done:
+    session.close()
+    ```
+  </Tab>
+  <Tab title="Asynchronous (aiohttp)">
+    ```python
+    from azure.core.pipeline.transport import AioHttpTransport
+
+    # Default async transport — used automatically by AsyncPipelineClient
+    transport = AioHttpTransport()
+
+    # With custom timeouts and TLS settings
+    transport = AioHttpTransport(
+        connection_timeout=30,
+        connection_verify=True,         # or path to CA bundle
+        connection_cert=None,           # or (cert_file, key_file) tuple
+        connection_data_block_size=4096,
+    )
+    ```
+  </Tab>
+  <Tab title="Async (asyncio-wrapped requests)">
+    ```python
+    from azure.core.pipeline.transport import AsyncioRequestsTransport
+
+    # Wraps the synchronous requests library in asyncio
+    transport = AsyncioRequestsTransport()
+    ```
+  </Tab>
+</Tabs>
+
+<Tip>
+For async clients, `AioHttpTransport` is the recommended default. It is not installed with `azure-core` — install it separately with `pip install aiohttp`.
+</Tip>

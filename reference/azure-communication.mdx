@@ -1,0 +1,592 @@
+---
+title: "Azure Communication Services"
+description: "Python SDK reference for azure-communication-email, azure-communication-sms, and azure-communication-identity."
+---
+
+Azure Communication Services provides communication capabilities—email, SMS, voice, and identity management—that you can embed directly into your applications.
+
+## Available packages
+
+The SDK is organized into focused packages. The table below lists all available packages.
+
+| Package | PyPI | Description |
+|---------|------|-------------|
+| `azure-communication-email` | [PyPI](https://pypi.org/project/azure-communication-email/) | Send transactional email |
+| `azure-communication-sms` | [PyPI](https://pypi.org/project/azure-communication-sms/) | Send and receive SMS messages |
+| `azure-communication-identity` | [PyPI](https://pypi.org/project/azure-communication-identity/) | Create users and access tokens |
+| `azure-communication-chat` | [PyPI](https://pypi.org/project/azure-communication-chat/) | Real-time chat threads |
+| `azure-communication-callautomation` | [PyPI](https://pypi.org/project/azure-communication-callautomation/) | Programmatic call control |
+| `azure-communication-rooms` | [PyPI](https://pypi.org/project/azure-communication-rooms/) | Structured meeting rooms |
+| `azure-communication-phonenumbers` | [PyPI](https://pypi.org/project/azure-communication-phonenumbers/) | Phone number management |
+| `azure-communication-messages` | [PyPI](https://pypi.org/project/azure-communication-messages/) | Advanced messaging channels |
+| `azure-communication-jobrouter` | [PyPI](https://pypi.org/project/azure-communication-jobrouter/) | Intelligent job routing |
+
+## Authentication
+
+All Communication Services clients support two authentication patterns.
+
+### Connection string
+
+The simplest approach. Retrieve the connection string from the Azure Portal under your Communication Services resource.
+
+```python
+connection_string = "endpoint=https://<resource-name>.communication.azure.com/;accessKey=<Base64-Encoded-Key>"
+```
+
+Pass it to the `from_connection_string` class method available on each client.
+
+### Azure AD (DefaultAzureCredential)
+
+For production workloads, use `DefaultAzureCredential` with a managed identity.
+
+```python
+from azure.identity import DefaultAzureCredential
+
+endpoint = "https://<resource-name>.communication.azure.com"
+credential = DefaultAzureCredential()
+```
+
+Pass `endpoint` and `credential` to the client constructor directly.
+
+<Tip>
+  Prefer `DefaultAzureCredential` in production. It works with managed identities in Azure without storing any secrets in your code.
+</Tip>
+
+---
+
+<Tabs>
+  <Tab title="Email">
+
+## EmailClient
+
+`EmailClient` sends transactional email. You need an Email Communication Resource with a verified sending domain in addition to a Communication Services resource.
+
+### Installation
+
+```bash
+pip install azure-communication-email
+```
+
+### Initialize the client
+
+<CodeGroup>
+
+```python connection_string.py
+from azure.communication.email import EmailClient
+
+connection_string = "endpoint=https://<resource-name>.communication.azure.com/;accessKey=<Base64-Encoded-Key>"
+client = EmailClient.from_connection_string(connection_string)
+```
+
+```python azure_ad.py
+from azure.communication.email import EmailClient
+from azure.identity import DefaultAzureCredential
+
+endpoint = "https://<resource-name>.communication.azure.com"
+client = EmailClient(endpoint, DefaultAzureCredential())
+```
+
+</CodeGroup>
+
+---
+
+### begin_send
+
+Sends an email message. Returns a long-running operation poller because delivery can take time.
+
+```python
+message = {
+    "content": {
+        "subject": "Welcome to Azure Communication Services",
+        "plainText": "Hello from ACS!",
+        "html": "<html><h1>Hello from ACS!</h1></html>",
+    },
+    "recipients": {
+        "to": [
+            {"address": "customer@example.com", "displayName": "Customer"}
+        ]
+    },
+    "senderAddress": "sender@your-domain.azurecomm.net",
+}
+
+poller = client.begin_send(message)
+result = poller.result()
+print(result["status"])  # "Succeeded"
+```
+
+<ParamField path="message" type="object" required>
+  The email message to send.
+  <Expandable title="message fields">
+    <ParamField path="senderAddress" type="string" required>
+      The verified sender address, e.g. `sender@your-domain.azurecomm.net`.
+    </ParamField>
+    <ParamField path="content" type="object" required>
+      <Expandable title="content fields">
+        <ParamField path="subject" type="string" required>
+          The email subject line.
+        </ParamField>
+        <ParamField path="plainText" type="string">
+          Plain text body of the email.
+        </ParamField>
+        <ParamField path="html" type="string">
+          HTML body of the email.
+        </ParamField>
+      </Expandable>
+    </ParamField>
+    <ParamField path="recipients" type="object" required>
+      <Expandable title="recipients fields">
+        <ParamField path="to" type="array" required>
+          List of primary recipients. Each entry has `address` and optional `displayName`.
+        </ParamField>
+        <ParamField path="cc" type="array">
+          List of CC recipients.
+        </ParamField>
+        <ParamField path="bcc" type="array">
+          List of BCC recipients.
+        </ParamField>
+      </Expandable>
+    </ParamField>
+    <ParamField path="attachments" type="array">
+      List of attachment objects. Each has `name`, `contentType`, and `contentInBase64`. Add `contentId` to embed the attachment inline in the HTML body.
+    </ParamField>
+    <ParamField path="replyTo" type="array">
+      Reply-to addresses.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+**Returns** `LROPoller`
+
+---
+
+### Sending to multiple recipients
+
+```python
+message = {
+    "content": {
+        "subject": "Monthly newsletter",
+        "html": "<html><p>This month's updates.</p></html>",
+    },
+    "recipients": {
+        "to": [
+            {"address": "user1@example.com", "displayName": "User One"},
+            {"address": "user2@example.com", "displayName": "User Two"},
+        ],
+        "cc": [
+            {"address": "manager@example.com", "displayName": "Manager"},
+        ],
+        "bcc": [
+            {"address": "archive@example.com"},
+        ],
+    },
+    "senderAddress": "newsletter@your-domain.azurecomm.net",
+}
+
+poller = client.begin_send(message)
+result = poller.result()
+```
+
+---
+
+### Sending with attachments
+
+```python
+import base64
+
+with open("report.pdf", "rb") as f:
+    content_b64 = base64.b64encode(f.read()).decode()
+
+message = {
+    "content": {
+        "subject": "Your report",
+        "plainText": "Please find the report attached.",
+    },
+    "recipients": {
+        "to": [{"address": "customer@example.com"}]
+    },
+    "senderAddress": "reports@your-domain.azurecomm.net",
+    "attachments": [
+        {
+            "name": "report.pdf",
+            "contentType": "application/pdf",
+            "contentInBase64": content_b64,
+        }
+    ],
+}
+
+poller = client.begin_send(message)
+result = poller.result()
+```
+
+---
+
+### Error handling
+
+```python
+from azure.core.exceptions import HttpResponseError
+
+try:
+    poller = client.begin_send(message)
+    result = poller.result()
+except HttpResponseError as e:
+    print(f"Send failed: {e}")
+```
+
+  </Tab>
+  <Tab title="SMS">
+
+## SmsClient
+
+`SmsClient` sends SMS messages from an Azure Communication Services phone number.
+
+### Installation
+
+```bash
+pip install azure-communication-sms
+```
+
+### Initialize the client
+
+<CodeGroup>
+
+```python connection_string.py
+from azure.communication.sms import SmsClient
+
+connection_string = "endpoint=https://<resource-name>.communication.azure.com/;accessKey=<Base64-Encoded-Key>"
+sms_client = SmsClient.from_connection_string(connection_string)
+```
+
+```python azure_ad.py
+from azure.communication.sms import SmsClient
+from azure.identity import DefaultAzureCredential
+
+endpoint = "https://<resource-name>.communication.azure.com"
+sms_client = SmsClient(endpoint, DefaultAzureCredential())
+```
+
+</CodeGroup>
+
+---
+
+### send
+
+Sends an SMS message to one or more recipients.
+
+```python
+responses = sms_client.send(
+    from_="+18005550100",
+    to="+12065550101",
+    message="Hello from Azure Communication Services!",
+)
+
+for response in responses:
+    if response.successful:
+        print(f"Sent to {response.to}, message ID: {response.message_id}")
+    else:
+        print(f"Failed to send to {response.to}: {response.error_message}")
+```
+
+<ParamField path="from_" type="string" required>
+  An SMS-enabled phone number in E.164 format that is associated with your Azure Communication Services resource, e.g. `+18005550100`.
+</ParamField>
+
+<ParamField path="to" type="string | string[]" required>
+  The recipient phone number in E.164 format, or a list of numbers for bulk send.
+</ParamField>
+
+<ParamField path="message" type="string" required>
+  The text content of the SMS message.
+</ParamField>
+
+<ParamField path="enable_delivery_report" type="boolean" default="False">
+  When `True`, delivery receipt events are emitted to your Event Grid endpoint.
+</ParamField>
+
+<ParamField path="tag" type="string">
+  An optional custom string tag to attach to the message for tracking purposes.
+</ParamField>
+
+**Returns** `list[SmsSendResult]`
+
+---
+
+### Bulk send
+
+Pass a list to `to` to send the same message to multiple recipients in a single API call.
+
+```python
+responses = sms_client.send(
+    from_="+18005550100",
+    to=["+12065550101", "+14255550102", "+13475550103"],
+    message="Your appointment is confirmed.",
+    enable_delivery_report=True,
+    tag="appointment-reminders",
+)
+
+for response in responses:
+    status = "OK" if response.successful else f"FAILED ({response.error_message})"
+    print(f"{response.to}: {status}")
+```
+
+---
+
+### SmsSendResult fields
+
+<ResponseField name="to" type="string">
+  The recipient phone number.
+</ResponseField>
+
+<ResponseField name="message_id" type="string">
+  Unique ID for the sent message. Use this to correlate delivery reports.
+</ResponseField>
+
+<ResponseField name="successful" type="boolean">
+  Whether the message was accepted for delivery.
+</ResponseField>
+
+<ResponseField name="http_status_code" type="integer">
+  The HTTP status code of the send operation for this recipient.
+</ResponseField>
+
+<ResponseField name="error_message" type="string">
+  The error message if `successful` is `False`.
+</ResponseField>
+
+---
+
+### Error handling
+
+Per-message failures are reported via `SmsSendResult.successful`. An exception is only raised for request-level failures.
+
+```python
+from azure.core.exceptions import HttpResponseError
+
+try:
+    responses = sms_client.send(
+        from_="+18005550100",
+        to=["+12065550101"],
+        message="Test"
+    )
+    for r in responses:
+        if not r.successful:
+            print(f"Message to {r.to} failed: {r.error_message}")
+except HttpResponseError as e:
+    print(f"Request failed: {e}")
+```
+
+  </Tab>
+  <Tab title="Identity">
+
+## CommunicationIdentityClient
+
+`CommunicationIdentityClient` creates and manages Communication user identities and scoped access tokens. Tokens are used to authenticate users for other Communication Services (chat, calling, SMS).
+
+### Installation
+
+```bash
+pip install azure-communication-identity
+```
+
+### Initialize the client
+
+<CodeGroup>
+
+```python connection_string.py
+from azure.communication.identity import CommunicationIdentityClient
+
+connection_string = "endpoint=https://<resource-name>.communication.azure.com/;accessKey=<Base64-Encoded-Key>"
+identity_client = CommunicationIdentityClient.from_connection_string(connection_string)
+```
+
+```python azure_ad.py
+from azure.communication.identity import CommunicationIdentityClient
+from azure.identity import DefaultAzureCredential
+
+endpoint = "https://<resource-name>.communication.azure.com"
+identity_client = CommunicationIdentityClient(endpoint, DefaultAzureCredential())
+```
+
+</CodeGroup>
+
+---
+
+### create_user
+
+Creates a new Communication user identity.
+
+```python
+user = identity_client.create_user()
+print(user.properties["id"])
+```
+
+**Returns** `CommunicationUserIdentifier`
+
+---
+
+### get_token
+
+Issues a scoped access token for an existing user. Tokens expire after 24 hours by default and can be configured down to 1 hour.
+
+```python
+from azure.communication.identity import CommunicationTokenScope
+from datetime import timedelta
+
+token_response = identity_client.get_token(
+    user,
+    scopes=[CommunicationTokenScope.CHAT, CommunicationTokenScope.VOIP],
+)
+print(token_response.token)
+print(token_response.expires_on)
+
+# Custom expiration
+token_response = identity_client.get_token(
+    user,
+    scopes=[CommunicationTokenScope.CHAT],
+    token_expires_in=timedelta(hours=1),
+)
+```
+
+<ParamField path="user" type="CommunicationUserIdentifier" required>
+  The user identity to issue a token for.
+</ParamField>
+
+<ParamField path="scopes" type="list[CommunicationTokenScope]" required>
+  The permission scopes granted to the token.
+</ParamField>
+
+<ParamField path="token_expires_in" type="timedelta">
+  Custom token lifetime between 1 hour and 24 hours. Defaults to 24 hours.
+</ParamField>
+
+**Returns** `AccessToken`
+
+---
+
+### Token scopes
+
+| Scope | Access |
+|-------|--------|
+| `CommunicationTokenScope.CHAT` | Full access to Chat APIs |
+| `CommunicationTokenScope.VOIP` | Full access to Calling APIs |
+| `CommunicationTokenScope.CHAT_JOIN` | Join existing chat threads (cannot create, delete, or update) |
+| `CommunicationTokenScope.CHAT_JOIN_LIMITED` | Join chat threads without add/remove participant permissions |
+| `CommunicationTokenScope.VOIP_JOIN` | Join existing calls (cannot start new calls) |
+
+---
+
+### create_user_and_token
+
+Creates a user and issues a token in a single API call.
+
+```python
+from azure.communication.identity import CommunicationTokenScope
+
+user, token_response = identity_client.create_user_and_token(
+    scopes=[CommunicationTokenScope.CHAT]
+)
+print(user.properties["id"])
+print(token_response.token)
+```
+
+<ParamField path="scopes" type="list[CommunicationTokenScope]" required>
+  The permission scopes for the new token.
+</ParamField>
+
+<ParamField path="token_expires_in" type="timedelta">
+  Custom token lifetime between 1 hour and 24 hours.
+</ParamField>
+
+**Returns** `tuple[CommunicationUserIdentifier, AccessToken]`
+
+---
+
+### revoke_tokens
+
+Revokes all access tokens issued for a user. Useful when a user logs out or is suspended.
+
+```python
+identity_client.revoke_tokens(user)
+```
+
+<ParamField path="user" type="CommunicationUserIdentifier" required>
+  The user whose tokens should be revoked.
+</ParamField>
+
+<Warning>
+  Revoking tokens immediately invalidates all active sessions for the user. They will need a new token to continue using Communication Services.
+</Warning>
+
+---
+
+### delete_user
+
+Deletes a user and revokes all associated tokens.
+
+```python
+identity_client.delete_user(user)
+```
+
+<ParamField path="user" type="CommunicationUserIdentifier" required>
+  The user to delete.
+</ParamField>
+
+---
+
+### get_token_for_teams_user
+
+Exchanges an Azure AD access token belonging to a Microsoft Teams user for a Communication Identity access token.
+
+```python
+token_response = identity_client.get_token_for_teams_user(
+    aad_token="<azure-ad-token>",
+    client_id="<app-registration-client-id>",
+    user_object_id="<teams-user-object-id>",
+)
+print(token_response.token)
+```
+
+<ParamField path="aad_token" type="string" required>
+  The Azure AD access token for the Teams user.
+</ParamField>
+
+<ParamField path="client_id" type="string" required>
+  The Azure AD app registration client ID that issued the Teams token.
+</ParamField>
+
+<ParamField path="user_object_id" type="string" required>
+  The Azure AD object ID of the Teams user.
+</ParamField>
+
+**Returns** `AccessToken`
+
+---
+
+### Full example
+
+```python
+from azure.communication.identity import CommunicationIdentityClient, CommunicationTokenScope
+from datetime import timedelta
+
+connection_string = "endpoint=https://<resource-name>.communication.azure.com/;accessKey=<Key>"
+client = CommunicationIdentityClient.from_connection_string(connection_string)
+
+# Create a user and issue a token in one call
+user, token = client.create_user_and_token(
+    scopes=[CommunicationTokenScope.CHAT, CommunicationTokenScope.VOIP],
+    token_expires_in=timedelta(hours=8),
+)
+print(f"User ID: {user.properties['id']}")
+print(f"Token (expires: {token.expires_on}): {token.token[:20]}...")
+
+# Later: refresh the token
+refreshed = client.get_token(user, scopes=[CommunicationTokenScope.CHAT])
+
+# When the user logs out: revoke all tokens
+client.revoke_tokens(user)
+
+# When the account is closed: delete the user
+client.delete_user(user)
+```
+
+  </Tab>
+</Tabs>

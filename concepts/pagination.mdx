@@ -1,0 +1,273 @@
+---
+title: "Pagination"
+description: "Iterate over paged results from Azure SDK list operations using ItemPaged and AsyncItemPaged, with support for continuation tokens and page-by-page access."
+---
+
+Azure SDK list operations return `ItemPaged` (sync) or `AsyncItemPaged` (async) objects. These iterators abstract away the details of fetching pages from the service: you can consume all results item-by-item without thinking about pages, or access individual pages directly when you need control over batching or need to save a continuation token.
+
+## ItemPaged
+
+`ItemPaged` is the synchronous iterator returned by most `list_*` and `get_*` methods. It is defined in `azure.core.paging`:
+
+```python
+class ItemPaged(Iterator[ReturnType]):
+    def by_page(
+        self,
+        continuation_token: Optional[str] = None,
+    ) -> Iterator[Iterator[ReturnType]]:
+        """Returns a page iterator instead of an item iterator."""
+
+    def __iter__(self) -> Iterator[ReturnType]: ...
+    def __next__(self) -> ReturnType: ...
+```
+
+Underneath, `ItemPaged` delegates to a `PageIterator`, which calls the service one page at a time and tracks the current `continuation_token`:
+
+```python
+class PageIterator(Iterator[Iterator[ReturnType]]):
+    def __init__(
+        self,
+        get_next: Callable[[Optional[str]], ResponseType],
+        extract_data: Callable[[ResponseType], Tuple[str, Iterable[ReturnType]]],
+        continuation_token: Optional[str] = None,
+    ): ...
+    
+    continuation_token: Optional[str]
+```
+
+## Iterating over items
+
+The simplest usage is to iterate directly over the `ItemPaged` object. The SDK fetches pages automatically as needed:
+
+```python
+# Assume client.list_blobs() returns an ItemPaged[BlobItem]
+items = client.list_blobs(container_name="my-container")
+
+for blob in items:
+    print(blob.name)
+```
+
+This fetches the first page immediately, yields each item from it, then fetches the next page when the current page is exhausted — continuing until the service returns no further continuation token.
+
+## Iterating page by page
+
+Call `.by_page()` to get a `PageIterator` that yields one page (an iterator of items) at a time:
+
+```python
+pages = client.list_blobs(container_name="my-container").by_page()
+
+for page in pages:
+    print("--- new page ---")
+    for blob in page:
+        print(f"  {blob.name}")
+```
+
+You can also mix page-level and item-level access:
+
+```python
+pages = client.list_blobs(container_name="my-container").by_page()
+
+first_page = next(pages)
+for blob in first_page:
+    print(blob.name)
+```
+
+## Limiting results
+
+Most list operations accept a `results_per_page` or `max_results` parameter to control page size, and a `top` or similar parameter to cap total results. These are service-specific but follow a common pattern:
+
+```python
+# Request at most 10 items per page
+items = client.list_blobs(
+    container_name="my-container",
+    results_per_page=10,
+)
+
+# If the service supports a total-results cap:
+items = client.list_items(top=50)
+```
+
+<Note>
+`results_per_page` sets the page size sent in the HTTP request. The service may return fewer items per page regardless of this setting, and there is no guarantee that a page will be exactly `results_per_page` items.
+</Note>
+
+## Continuation tokens
+
+A continuation token lets you resume a paged operation from a specific point — useful when you need to checkpoint progress, handle interruptions, or split work across multiple processes.
+
+### Saving a token
+
+The `PageIterator` (returned by `.by_page()`) exposes `continuation_token` as a public attribute. Read it after processing each page to checkpoint your position:
+
+```python
+pages = client.list_blobs("my-container").by_page()
+saved_token = None
+
+for page in pages:
+    for blob in page:
+        process(blob)
+    # Save the token after each page
+    saved_token = pages.continuation_token
+    print(f"Checkpoint: {saved_token}")
+```
+
+### Resuming from a token
+
+Pass the saved token to `.by_page(continuation_token=...)` to resume from that point:
+
+```python
+pages = client.list_blobs("my-container").by_page(
+    continuation_token=saved_token
+)
+for page in pages:
+    for blob in page:
+        process(blob)
+```
+
+<Warning>
+Continuation tokens are opaque strings — do not attempt to parse or modify them. Their format is service-defined and may change between API versions.
+</Warning>
+
+### Recovering from errors with continuation tokens
+
+If an `AzureError` is raised during iteration, it may carry a `continuation_token` so the operation can be resumed:
+
+```python
+from azure.core.exceptions import AzureError
+
+pages = client.list_blobs("my-container").by_page()
+saved_token = None
+
+try:
+    for page in pages:
+        for blob in page:
+            process(blob)
+        saved_token = pages.continuation_token
+except AzureError as e:
+    token = e.continuation_token or saved_token
+    if token:
+        print(f"Resume iteration from token: {token}")
+    raise
+```
+
+## AsyncItemPaged
+
+`AsyncItemPaged` is the asynchronous counterpart to `ItemPaged`. It is an `AsyncIterator` and is returned by `list_*` methods on async clients (those imported from `.aio` submodules).
+
+```python
+class AsyncItemPaged(AsyncIterator[ReturnType]):
+    def by_page(
+        self,
+        continuation_token: Optional[str] = None,
+    ) -> AsyncIterator[AsyncIterator[ReturnType]]:
+        """Returns an async page iterator."""
+
+    async def __anext__(self) -> ReturnType: ...
+```
+
+### Iterating asynchronously
+
+Use `async for` to iterate over items:
+
+```python
+import asyncio
+from azure.storage.blob.aio import BlobServiceClient
+
+async def list_all_blobs():
+    async with BlobServiceClient.from_connection_string(conn_str) as client:
+        container = client.get_container_client("my-container")
+
+        # Iterate over all items
+        async for blob in container.list_blobs():
+            print(blob.name)
+
+asyncio.run(list_all_blobs())
+```
+
+### Iterating async page by page
+
+```python
+async def list_by_page():
+    async with BlobServiceClient.from_connection_string(conn_str) as client:
+        container = client.get_container_client("my-container")
+
+        pages = container.list_blobs().by_page()
+        async for page in pages:
+            print("--- new page ---")
+            async for blob in page:
+                print(f"  {blob.name}")
+
+asyncio.run(list_by_page())
+```
+
+### Async continuation tokens
+
+The async page iterator also exposes `continuation_token`, and the same resumption pattern applies:
+
+```python
+async def resumable_list():
+    async with BlobServiceClient.from_connection_string(conn_str) as client:
+        container = client.get_container_client("my-container")
+
+        pages = container.list_blobs().by_page()
+        saved_token = None
+
+        try:
+            async for page in pages:
+                async for blob in page:
+                    await process(blob)
+                saved_token = pages.continuation_token
+        except Exception:
+            if saved_token:
+                print(f"Resume with: {saved_token}")
+            raise
+
+asyncio.run(resumable_list())
+```
+
+## Sync vs async: side-by-side
+
+<Tabs>
+  <Tab title="Sync (ItemPaged)">
+    ```python
+    from azure.storage.blob import BlobServiceClient
+
+    client = BlobServiceClient.from_connection_string(conn_str)
+    container = client.get_container_client("my-container")
+
+    # Item iteration
+    for blob in container.list_blobs():
+        print(blob.name)
+
+    # Page iteration with token
+    pages = container.list_blobs().by_page()
+    for page in pages:
+        for blob in page:
+            print(blob.name)
+        token = pages.continuation_token
+    ```
+  </Tab>
+  <Tab title="Async (AsyncItemPaged)">
+    ```python
+    import asyncio
+    from azure.storage.blob.aio import BlobServiceClient
+
+    async def main():
+        async with BlobServiceClient.from_connection_string(conn_str) as client:
+            container = client.get_container_client("my-container")
+
+            # Item iteration
+            async for blob in container.list_blobs():
+                print(blob.name)
+
+            # Page iteration with token
+            pages = container.list_blobs().by_page()
+            async for page in pages:
+                async for blob in page:
+                    print(blob.name)
+                token = pages.continuation_token
+
+    asyncio.run(main())
+    ```
+  </Tab>
+</Tabs>

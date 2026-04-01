@@ -1,0 +1,644 @@
+---
+title: "azure-storage-blob"
+description: "Python client library for Azure Blob Storage. Provides clients for interacting with storage accounts, containers, and blobs."
+---
+
+The `azure-storage-blob` package provides a Python client library for [Azure Blob Storage](https://learn.microsoft.com/azure/storage/blobs/), Microsoft's object storage solution for the cloud. Blob storage is optimized for storing massive amounts of unstructured data such as text or binary data.
+
+## Installation
+
+```bash
+pip install azure-storage-blob
+```
+
+## Authentication
+
+<AccordionGroup>
+  <Accordion title="Azure Active Directory (recommended)">
+    ```python
+    from azure.identity import DefaultAzureCredential
+    from azure.storage.blob import BlobServiceClient
+
+    credential = DefaultAzureCredential()
+    client = BlobServiceClient(
+        account_url="https://<account>.blob.core.windows.net",
+        credential=credential
+    )
+    ```
+  </Accordion>
+  <Accordion title="Shared access key">
+    ```python
+    from azure.storage.blob import BlobServiceClient
+
+    client = BlobServiceClient(
+        account_url="https://<account>.blob.core.windows.net",
+        credential="<account_access_key>"
+    )
+    ```
+  </Accordion>
+  <Accordion title="Connection string">
+    ```python
+    from azure.storage.blob import BlobServiceClient
+
+    client = BlobServiceClient.from_connection_string(
+        conn_str="DefaultEndpointsProtocol=https;AccountName=...;AccountKey=...;EndpointSuffix=core.windows.net"
+    )
+    ```
+  </Accordion>
+  <Accordion title="SAS token">
+    ```python
+    from azure.storage.blob import BlobServiceClient
+
+    client = BlobServiceClient(
+        account_url="https://<account>.blob.core.windows.net",
+        credential="<sas_token>"
+    )
+    ```
+  </Accordion>
+</AccordionGroup>
+
+---
+
+## BlobServiceClient
+
+A client to interact with the Blob Service at the account level. Provides operations to retrieve and configure account properties, and to list, create, and delete containers within the account.
+
+### Constructor
+
+```python
+from azure.storage.blob import BlobServiceClient
+
+client = BlobServiceClient(account_url, credential=None, **kwargs)
+```
+
+<ParamField path="account_url" type="string" required>
+  The URL to the blob storage account. Any other entities in the URL path (container or blob) will be discarded. The URL may optionally include a SAS token.
+</ParamField>
+
+<ParamField path="credential" type="string | dict | AzureNamedKeyCredential | AzureSasCredential | TokenCredential">
+  The credentials with which to authenticate. Optional if the account URL already has a SAS token or the resource is publicly accessible. Accepts a SAS token string, shared access key string, `AzureNamedKeyCredential`, `AzureSasCredential`, or a `TokenCredential` from `azure-identity`.
+</ParamField>
+
+<ParamField path="**kwargs" type="Any">
+  Optional keyword arguments for retry policy, encryption, and connection configuration. See [optional configuration](#optional-configuration).
+</ParamField>
+
+### Methods
+
+<AccordionGroup>
+  <Accordion title="get_blob_client">
+    Returns a `BlobClient` for interacting with a specific blob.
+
+    ```python
+    blob_client = service_client.get_blob_client(
+        container="mycontainer",
+        blob="myblob.txt",
+        snapshot=None
+    )
+    ```
+
+    | Parameter | Type | Description |
+    |-----------|------|-------------|
+    | `container` | `str` or `ContainerProperties` | The container name or properties object. |
+    | `blob` | `str` or `BlobProperties` | The blob name or properties object. |
+    | `snapshot` | `str` | An optional blob snapshot identifier. |
+
+    **Returns:** `BlobClient`
+  </Accordion>
+
+  <Accordion title="get_container_client">
+    Returns a `ContainerClient` for interacting with a specific container.
+
+    ```python
+    container_client = service_client.get_container_client(container="mycontainer")
+    ```
+
+    | Parameter | Type | Description |
+    |-----------|------|-------------|
+    | `container` | `str` or `ContainerProperties` | The container name or properties object. |
+
+    **Returns:** `ContainerClient`
+  </Accordion>
+
+  <Accordion title="list_containers">
+    Returns an iterable of containers in the storage account.
+
+    ```python
+    for container in service_client.list_containers(name_starts_with="my", include_metadata=True):
+        print(container.name)
+    ```
+
+    | Parameter | Type | Description |
+    |-----------|------|-------------|
+    | `name_starts_with` | `str` | Filters the results to return only containers with names that begin with this prefix. |
+    | `include_metadata` | `bool` | Include container metadata in the response. Defaults to `False`. |
+
+    **Returns:** `ItemPaged[ContainerProperties]`
+  </Accordion>
+
+  <Accordion title="create_container">
+    Creates a new container under the storage account.
+
+    ```python
+    container_client = service_client.create_container(
+        name="mycontainer",
+        metadata={"category": "docs"},
+        public_access=None
+    )
+    ```
+
+    | Parameter | Type | Description |
+    |-----------|------|-------------|
+    | `name` | `str` | The name of the container to create. |
+    | `metadata` | `dict[str, str]` | Name-value pairs to associate as container metadata. |
+    | `public_access` | `PublicAccess` | Specifies public read access for the container. |
+
+    **Returns:** `ContainerClient`
+
+    **Raises:** `ResourceExistsError` if the container already exists.
+  </Accordion>
+
+  <Accordion title="delete_container">
+    Marks the specified container for deletion.
+
+    ```python
+    service_client.delete_container("mycontainer")
+    ```
+
+    | Parameter | Type | Description |
+    |-----------|------|-------------|
+    | `container` | `str` or `ContainerProperties` | The container name or properties object to delete. |
+    | `lease` | `BlobLeaseClient` or `str` | If the container has an active lease, this parameter is required to delete it. |
+
+    **Returns:** `None`
+  </Accordion>
+
+  <Accordion title="get_service_properties">
+    Gets the properties of a storage account's Blob service, including properties for Storage Analytics, CORS rules, and soft delete settings.
+
+    ```python
+    properties = service_client.get_service_properties()
+    ```
+
+    **Returns:** `dict[str, Any]` with keys including `analytics_logging`, `hour_metrics`, `minute_metrics`, `cors`, `delete_retention_policy`, and `static_website`.
+  </Accordion>
+
+  <Accordion title="set_service_properties">
+    Sets the properties of a storage account's Blob service endpoint.
+
+    ```python
+    from azure.storage.blob import BlobAnalyticsLogging, Metrics, RetentionPolicy, StaticWebsite
+
+    service_client.set_service_properties(
+        analytics_logging=BlobAnalyticsLogging(read=True, write=True, delete=True, retention_policy=RetentionPolicy(enabled=True, days=5)),
+        static_website=StaticWebsite(enabled=True, index_document="index.html")
+    )
+    ```
+
+    | Parameter | Type | Description |
+    |-----------|------|-------------|
+    | `analytics_logging` | `BlobAnalyticsLogging` | Analytics logging settings. |
+    | `hour_metrics` | `Metrics` | Hour-level metrics settings. |
+    | `minute_metrics` | `Metrics` | Minute-level metrics settings. |
+    | `cors` | `list[CorsRule]` | CORS rule settings. Max 5 rules. |
+    | `delete_retention_policy` | `RetentionPolicy` | Soft-delete retention settings. |
+    | `static_website` | `StaticWebsite` | Static website settings. |
+
+    **Returns:** `None`
+  </Accordion>
+
+  <Accordion title="get_account_information">
+    Gets information about the storage account, such as SKU name and account kind.
+
+    ```python
+    info = service_client.get_account_information()
+    print(info["sku_name"], info["account_kind"])
+    ```
+
+    **Returns:** `dict[str, str]` with keys `sku_name` and `account_kind`.
+  </Accordion>
+</AccordionGroup>
+
+---
+
+## ContainerClient
+
+A client to interact with a specific container within a storage account. Provides operations to create, delete, or configure the container, and to list, upload, and download blobs within it.
+
+### Constructor
+
+```python
+from azure.storage.blob import ContainerClient
+
+client = ContainerClient(account_url, container_name, credential=None, **kwargs)
+```
+
+<ParamField path="account_url" type="string" required>
+  The URL to the blob storage account.
+</ParamField>
+
+<ParamField path="container_name" type="string" required>
+  The name of the container. The container need not already exist.
+</ParamField>
+
+<ParamField path="credential" type="string | dict | AzureNamedKeyCredential | AzureSasCredential | TokenCredential">
+  The credentials with which to authenticate. See [authentication](#authentication) for details.
+</ParamField>
+
+<Note>
+  You can also create a `ContainerClient` using `ContainerClient.from_connection_string(conn_str, container_name)` or by calling `BlobServiceClient.get_container_client()`.
+</Note>
+
+### Methods
+
+<AccordionGroup>
+  <Accordion title="create_container">
+    Creates the container.
+
+    ```python
+    container_client.create_container(metadata={"env": "prod"}, public_access=None)
+    ```
+
+    | Parameter | Type | Description |
+    |-----------|------|-------------|
+    | `metadata` | `dict[str, str]` | Name-value pairs to set as container metadata. |
+    | `public_access` | `PublicAccess` | Specifies public read access. |
+
+    **Returns:** `dict[str, Any]`
+
+    **Raises:** `ResourceExistsError` if the container already exists.
+  </Accordion>
+
+  <Accordion title="delete_container">
+    Marks the container for deletion.
+
+    ```python
+    container_client.delete_container()
+    ```
+
+    | Parameter | Type | Description |
+    |-----------|------|-------------|
+    | `lease` | `BlobLeaseClient` or `str` | Required if the container has an active lease. |
+
+    **Returns:** `None`
+  </Accordion>
+
+  <Accordion title="list_blobs">
+    Returns an iterable of blobs in the container.
+
+    ```python
+    for blob in container_client.list_blobs(name_starts_with="logs/"):
+        print(blob.name, blob.size)
+    ```
+
+    | Parameter | Type | Description |
+    |-----------|------|-------------|
+    | `name_starts_with` | `str` | Filters results to blobs whose names begin with this prefix. |
+    | `include` | `list[str]` | Include additional properties in the response: `"snapshots"`, `"metadata"`, `"uncommittedblobs"`, `"copy"`, `"deleted"`, `"tags"`, `"versions"`, `"immutabilitypolicy"`, `"legalhold"`, `"deletedwithversions"`. |
+
+    **Returns:** `ItemPaged[BlobProperties]`
+  </Accordion>
+
+  <Accordion title="upload_blob">
+    Creates a new blob in the container from the provided data, or updates an existing blob.
+
+    ```python
+    with open("./file.txt", "rb") as f:
+        container_client.upload_blob(name="file.txt", data=f, overwrite=True)
+    ```
+
+    | Parameter | Type | Description |
+    |-----------|------|-------------|
+    | `name` | `str` or `BlobProperties` | The blob name to create or overwrite. |
+    | `data` | `bytes`, `str`, `Iterable`, or `IO` | The data to upload. |
+    | `overwrite` | `bool` | Whether to overwrite an existing blob. Defaults to `False`. |
+    | `blob_type` | `BlobType` | The type of blob to create. Defaults to `BlobType.BLOCKBLOB`. |
+    | `metadata` | `dict[str, str]` | Name-value pairs to set as blob metadata. |
+    | `content_settings` | `ContentSettings` | ContentSettings object to set properties on the blob. |
+
+    **Returns:** `dict[str, Any]` with `etag` and `last_modified`.
+  </Accordion>
+
+  <Accordion title="download_blob">
+    Downloads a blob and returns a `StorageStreamDownloader` object.
+
+    ```python
+    downloader = container_client.download_blob("file.txt")
+    content = downloader.readall()
+    ```
+
+    | Parameter | Type | Description |
+    |-----------|------|-------------|
+    | `blob` | `str` or `BlobProperties` | The blob name or properties object. |
+    | `snapshot` | `str` | An optional blob snapshot identifier. |
+    | `offset` | `int` | Start of byte range for partial download. |
+    | `length` | `int` | Number of bytes to download from the offset. |
+
+    **Returns:** `StorageStreamDownloader`
+  </Accordion>
+
+  <Accordion title="get_blob_client">
+    Returns a `BlobClient` for a specific blob in this container.
+
+    ```python
+    blob_client = container_client.get_blob_client(blob="myblob.txt")
+    ```
+
+    | Parameter | Type | Description |
+    |-----------|------|-------------|
+    | `blob` | `str` or `BlobProperties` | The blob name or properties object. |
+    | `snapshot` | `str` | An optional blob snapshot identifier. |
+
+    **Returns:** `BlobClient`
+  </Accordion>
+
+  <Accordion title="get_container_properties">
+    Returns properties for the container.
+
+    ```python
+    props = container_client.get_container_properties()
+    print(props.metadata)
+    ```
+
+    **Returns:** `ContainerProperties`
+  </Accordion>
+</AccordionGroup>
+
+---
+
+## BlobClient
+
+A client to interact with a specific blob within a container. Provides operations to upload, download, delete, create snapshots, and copy blobs.
+
+### Constructor
+
+```python
+from azure.storage.blob import BlobClient
+
+client = BlobClient(account_url, container_name, blob_name, credential=None, **kwargs)
+```
+
+<ParamField path="account_url" type="string" required>
+  The URL to the blob storage account.
+</ParamField>
+
+<ParamField path="container_name" type="string" required>
+  The name of the container that contains the blob.
+</ParamField>
+
+<ParamField path="blob_name" type="string" required>
+  The name of the blob. The blob need not already exist.
+</ParamField>
+
+<ParamField path="credential" type="string | dict | AzureNamedKeyCredential | AzureSasCredential | TokenCredential">
+  The credentials with which to authenticate. See [authentication](#authentication) for details.
+</ParamField>
+
+<Note>
+  You can also create a `BlobClient` using `BlobClient.from_connection_string(conn_str, container_name, blob_name)`, `BlobClient.from_blob_url(blob_url)`, or `ContainerClient.get_blob_client()`.
+</Note>
+
+### Methods
+
+<AccordionGroup>
+  <Accordion title="upload_blob">
+    Creates a new blob or updates the content of an existing blob.
+
+    ```python
+    with open("./data.bin", "rb") as f:
+        blob_client.upload_blob(data=f, overwrite=True)
+    ```
+
+    | Parameter | Type | Description |
+    |-----------|------|-------------|
+    | `data` | `bytes`, `str`, `Iterable`, or `IO` | The blob data to upload. |
+    | `blob_type` | `BlobType` | Type of blob. Defaults to `BlobType.BLOCKBLOB`. |
+    | `overwrite` | `bool` | Whether to overwrite existing blob data. Defaults to `False`. |
+    | `length` | `int` | Number of bytes to read from the stream. |
+    | `metadata` | `dict[str, str]` | Name-value pairs to set as blob metadata. |
+    | `content_settings` | `ContentSettings` | ContentSettings object setting properties on the blob. |
+    | `validate_content` | `bool` | Calculates an MD5 hash for each block of the blob. |
+    | `max_concurrency` | `int` | Maximum number of parallel connections for large uploads. |
+
+    **Returns:** `dict[str, Any]` with `etag` and `last_modified`.
+
+    **Raises:** `ResourceExistsError` if the blob exists and `overwrite=False`.
+  </Accordion>
+
+  <Accordion title="download_blob">
+    Downloads the blob content and returns a `StorageStreamDownloader` object.
+
+    ```python
+    downloader = blob_client.download_blob()
+    with open("./output.bin", "wb") as f:
+        downloader.readinto(f)
+    ```
+
+    | Parameter | Type | Description |
+    |-----------|------|-------------|
+    | `offset` | `int` | Start of byte range for partial download. |
+    | `length` | `int` | Number of bytes to download. |
+    | `validate_content` | `bool` | Validates MD5 hash of each downloaded chunk. |
+    | `max_concurrency` | `int` | Maximum number of parallel connections. |
+
+    **Returns:** `StorageStreamDownloader`
+  </Accordion>
+
+  <Accordion title="delete_blob">
+    Marks the blob for deletion. The blob is deleted during garbage collection.
+
+    ```python
+    blob_client.delete_blob(delete_snapshots="include")
+    ```
+
+    | Parameter | Type | Description |
+    |-----------|------|-------------|
+    | `delete_snapshots` | `str` | Required if the blob has associated snapshots. `"include"` to delete both the blob and all snapshots. `"only"` to delete only the snapshots. |
+    | `lease` | `BlobLeaseClient` or `str` | Required if the blob has an active lease. |
+
+    **Returns:** `None`
+  </Accordion>
+
+  <Accordion title="get_blob_properties">
+    Returns the user-defined metadata, standard HTTP properties, and system properties of the blob.
+
+    ```python
+    props = blob_client.get_blob_properties()
+    print(props.size, props.content_settings.content_type)
+    ```
+
+    **Returns:** `BlobProperties`
+  </Accordion>
+
+  <Accordion title="set_blob_metadata">
+    Sets user-defined metadata for the blob as one or more name-value pairs.
+
+    ```python
+    blob_client.set_blob_metadata(metadata={"category": "report", "year": "2024"})
+    ```
+
+    | Parameter | Type | Description |
+    |-----------|------|-------------|
+    | `metadata` | `dict[str, str]` | Name-value pairs to set. Setting this to an empty dict will clear all metadata. |
+    | `lease` | `BlobLeaseClient` or `str` | Required if the blob has an active lease. |
+
+    **Returns:** `dict[str, str | datetime]` with `etag`, `last_modified`, and `client_request_id`.
+  </Accordion>
+
+  <Accordion title="create_snapshot">
+    Creates a read-only snapshot of the blob.
+
+    ```python
+    snapshot = blob_client.create_snapshot(metadata={"snap_reason": "pre-update"})
+    print(snapshot["snapshot"])
+    ```
+
+    | Parameter | Type | Description |
+    |-----------|------|-------------|
+    | `metadata` | `dict[str, str]` | Name-value pairs to associate with the snapshot as metadata. |
+    | `lease` | `BlobLeaseClient` or `str` | Required if the blob has an active lease. |
+
+    **Returns:** `dict[str, str | datetime]` with `snapshot`, `etag`, and `last_modified`.
+  </Accordion>
+
+  <Accordion title="start_copy_from_url">
+    Copies a blob asynchronously. The operation returns a copy ID which can be used to check or abort the copy operation.
+
+    ```python
+    copy_props = blob_client.start_copy_from_url(
+        source_url="https://<account>.blob.core.windows.net/container/source.txt",
+        metadata={"copied_from": "source.txt"}
+    )
+    print(copy_props["copy_id"], copy_props["copy_status"])
+    ```
+
+    | Parameter | Type | Description |
+    |-----------|------|-------------|
+    | `source_url` | `str` | The URL of the source blob. May include a SAS token. |
+    | `metadata` | `dict[str, str]` | Name-value pairs to associate with the destination blob. |
+    | `incremental_copy` | `bool` | Copies only the incremental changes from the previous snapshot. Only supported for page blobs. |
+    | `source_if_modified_since` | `datetime` | Begins the copy only if the source has been modified since this timestamp. |
+
+    **Returns:** `dict[str, str | datetime]` with `copy_id`, `copy_status`, `etag`, and `last_modified`.
+  </Accordion>
+</AccordionGroup>
+
+---
+
+## BlobType
+
+An enumeration of the available blob types.
+
+```python
+from azure.storage.blob import BlobType
+
+print(BlobType.BLOCKBLOB)   # "BlockBlob"
+print(BlobType.PAGEBLOB)    # "PageBlob"
+print(BlobType.APPENDBLOB)  # "AppendBlob"
+```
+
+| Value | Description |
+|-------|-------------|
+| `BlobType.BLOCKBLOB` | Stores text and binary data up to ~4.75 TiB. Made up of individually-manageable blocks. Default blob type. |
+| `BlobType.PAGEBLOB` | Stores random-access files up to 8 TiB. Optimized for frequent read/write operations such as Azure VM disks. |
+| `BlobType.APPENDBLOB` | Optimized for append operations. Ideal for logging and streaming scenarios. |
+
+---
+
+## StorageStreamDownloader
+
+Returned by `BlobClient.download_blob()` and `ContainerClient.download_blob()`. Provides methods for reading the downloaded stream.
+
+```python
+downloader = blob_client.download_blob()
+```
+
+### Methods
+
+<AccordionGroup>
+  <Accordion title="read">
+    Reads up to `size` bytes from the stream.
+
+    ```python
+    chunk = downloader.read(4096)
+    ```
+
+    | Parameter | Type | Description |
+    |-----------|------|-------------|
+    | `size` | `int` | Number of bytes to read. Reads to the end of the stream if `-1` or not specified. |
+
+    **Returns:** `bytes`
+  </Accordion>
+
+  <Accordion title="readall">
+    Reads the complete blob content into memory and returns it as bytes.
+
+    ```python
+    content = downloader.readall()
+    ```
+
+    **Returns:** `bytes`
+
+    <Warning>
+      For large blobs, `readall()` loads the entire content into memory. Use `readinto()` to stream to a file handle instead.
+    </Warning>
+  </Accordion>
+
+  <Accordion title="readinto">
+    Downloads the blob content into a stream.
+
+    ```python
+    with open("./output.bin", "wb") as f:
+        downloader.readinto(f)
+    ```
+
+    | Parameter | Type | Description |
+    |-----------|------|-------------|
+    | `stream` | `IO[bytes]` | A writable stream to download the blob data into. |
+
+    **Returns:** `int` — the number of bytes read.
+  </Accordion>
+</AccordionGroup>
+
+---
+
+## Optional configuration
+
+Common keyword arguments accepted by all clients and individual operations.
+
+**Client-level kwargs:**
+
+| Kwarg | Type | Default | Description |
+|-------|------|---------|-------------|
+| `retry_total` | `int` | `10` | Total number of retry attempts. |
+| `retry_connect` | `int` | `3` | Number of connection-related retries. |
+| `retry_read` | `int` | `3` | Number of read-error retries. |
+| `retry_status` | `int` | `3` | Number of bad-status-code retries. |
+| `connection_timeout` | `int` | `20` | Seconds to wait for a connection. |
+| `read_timeout` | `int` | `60` | Seconds to wait between reads. |
+| `require_encryption` | `bool` | `False` | Enforce client-side encryption. |
+| `encryption_version` | `str` | `"1.0"` | Encryption version; use `"2.0"`. |
+
+**Per-operation kwargs:**
+
+| Kwarg | Type | Description |
+|-------|------|-------------|
+| `logging_enable` | `bool` | Enable DEBUG-level HTTP logging. |
+| `headers` | `dict` | Custom headers to include in the request. |
+| `client_request_id` | `str` | User-specified request ID. |
+
+## Async client
+
+An async version of every client is available under `azure.storage.blob.aio`:
+
+```python
+from azure.storage.blob.aio import BlobServiceClient, ContainerClient, BlobClient
+
+async with BlobServiceClient(account_url, credential=credential) as client:
+    async for container in client.list_containers():
+        print(container.name)
+```
+
+<Tip>
+  Async clients are context managers. Use `async with` to ensure proper cleanup, or call `await client.close()` manually.
+</Tip>

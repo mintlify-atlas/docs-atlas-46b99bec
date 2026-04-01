@@ -1,0 +1,244 @@
+---
+title: "azure-mgmt-core"
+description: "API reference for the azure-mgmt-core package — ARM-specific pipeline client, policies, and utilities for Azure management libraries."
+---
+
+The `azure-mgmt-core` package extends `azure-core` with components specific to the Azure Resource Manager (ARM) control plane. Every Azure management library (`azure-mgmt-*`) depends on it.
+
+```bash
+pip install azure-mgmt-core
+```
+
+<Note>
+You do not need to install `azure-mgmt-core` directly. It is installed automatically as a dependency of any `azure-mgmt-*` library.
+</Note>
+
+---
+
+## Management vs. data plane clients
+
+Azure SDK for Python libraries fall into two categories:
+
+| | Management libraries (`azure-mgmt-*`) | Data plane libraries (e.g. `azure-storage-blob`) |
+|---|---|---|
+| **Base URL** | `https://management.azure.com` | Service-specific endpoint |
+| **Auth scope** | `https://management.azure.com/.default` | Service-specific scope |
+| **Pipeline client** | `ARMPipelineClient` | `PipelineClient` |
+| **Auto-registration** | Yes — unregistered resource providers are registered automatically | No |
+| **Throttling headers** | ARM-specific rate limit headers are logged | Standard headers only |
+
+Management libraries interact with the ARM endpoint to provision, configure, and delete Azure resources (resource groups, virtual machines, storage accounts, etc.). Data plane libraries interact directly with individual services.
+
+---
+
+## `ARMPipelineClient`
+
+A subclass of `azure.core.PipelineClient` pre-configured for ARM. It automatically adds `ARMAutoResourceProviderRegistrationPolicy` to the pipeline and uses `ARMHttpLoggingPolicy` for logging.
+
+```python
+from azure.mgmt.core import ARMPipelineClient
+
+client = ARMPipelineClient(
+    base_url="https://management.azure.com",
+    config=config,
+)
+```
+
+<ParamField path="base_url" type="str" required>
+  The ARM base URL, typically `"https://management.azure.com"`.
+</ParamField>
+
+<ParamField path="config" type="Configuration">
+  A SDK-generated configuration object. Required if `policies` is not provided. The configuration supplies the standard policy list.
+</ParamField>
+
+<ParamField path="pipeline" type="Pipeline">
+  A pre-built `Pipeline` object. If omitted, one is constructed from `policies` or `config`.
+</ParamField>
+
+<ParamField path="policies" type="list[HTTPPolicy]">
+  An explicit list of pipeline policies. If provided, `config` is ignored.
+</ParamField>
+
+<ParamField path="per_call_policies" type="HTTPPolicy | SansIOHTTPPolicy | list">
+  Additional policies inserted before `RetryPolicy` in the pipeline. `ARMAutoResourceProviderRegistrationPolicy` is always appended here automatically.
+</ParamField>
+
+<ParamField path="per_retry_policies" type="HTTPPolicy | SansIOHTTPPolicy | list">
+  Additional policies inserted after `RetryPolicy` in the pipeline.
+</ParamField>
+
+<ParamField path="transport" type="HttpTransport">
+  The HTTP transport to use. Defaults to `RequestsTransport`.
+</ParamField>
+
+---
+
+## `AsyncARMPipelineClient`
+
+The async counterpart to `ARMPipelineClient`. Accepts the same parameters and uses an async transport.
+
+```python
+from azure.mgmt.core import AsyncARMPipelineClient
+
+client = AsyncARMPipelineClient(
+    base_url="https://management.azure.com",
+    config=config,
+)
+```
+
+<Note>
+Async transport support requires `aiohttp`: `pip install aiohttp`.
+</Note>
+
+---
+
+## Policies
+
+All policies are importable from `azure.mgmt.core.policies`.
+
+### `ARMHttpLoggingPolicy`
+
+Extends `azure.core`'s `HttpLoggingPolicy` with additional ARM-specific response headers that are safe to log. These headers carry ARM throttling and rate limit information.
+
+**Additional safe headers logged beyond the `azure-core` defaults:**
+
+| Header | Description |
+|---|---|
+| `x-ms-ratelimit-remaining-subscription-reads` | Remaining read requests in the subscription |
+| `x-ms-ratelimit-remaining-subscription-writes` | Remaining write requests in the subscription |
+| `x-ms-ratelimit-remaining-tenant-reads` | Remaining read requests at the tenant level |
+| `x-ms-ratelimit-remaining-tenant-writes` | Remaining write requests at the tenant level |
+| `x-ms-ratelimit-remaining-subscription-resource-requests` | Remaining resource-level requests |
+| `x-ms-ratelimit-remaining-subscription-resource-entities-read` | Remaining resource entity reads |
+| `x-ms-ratelimit-remaining-tenant-resource-requests` | Remaining tenant resource requests |
+| `x-ms-ratelimit-remaining-tenant-resource-entities-read` | Remaining tenant resource entity reads |
+| `x-ms-ratelimit-remaining-resource` | Remaining requests for a specific resource |
+| `x-ms-request-charge` | Request charge units consumed |
+
+Used automatically by `ARMPipelineClient`. You can also configure it explicitly on a `config` object:
+
+```python
+from azure.mgmt.core.policies import ARMHttpLoggingPolicy
+
+config.http_logging_policy = ARMHttpLoggingPolicy(logging_enable=True)
+```
+
+---
+
+### `ARMChallengeAuthenticationPolicy`
+
+Extends `azure.core`'s `BearerTokenCredentialPolicy` with support for Continuous Access Evaluation (CAE) challenges from ARM. When ARM returns a CAE challenge in a `401` response, this policy handles the challenge automatically. If the challenge cannot be completed, the original `401` response is returned.
+
+Used automatically by ARM-generated SDK clients.
+
+```python
+from azure.mgmt.core.policies import ARMChallengeAuthenticationPolicy
+
+policy = ARMChallengeAuthenticationPolicy(
+    credential,
+    "https://management.azure.com/.default",
+)
+```
+
+---
+
+### `AuxiliaryAuthenticationPolicy`
+
+Adds the `x-ms-authorization-auxiliary` header to requests. This is required when a management operation spans multiple tenants — for example, deploying a resource that references a key vault in a different tenant.
+
+The policy accepts a list of additional credentials. It calls `get_token` on each to produce additional bearer tokens, which are attached as comma-separated values in the auxiliary header.
+
+```python
+from azure.mgmt.core.policies import AuxiliaryAuthenticationPolicy
+
+policy = AuxiliaryAuthenticationPolicy(
+    auxiliary_credentials=[credential_tenant_b, credential_tenant_c],
+    "https://management.azure.com/.default",
+)
+```
+
+<ParamField path="auxiliary_credentials" type="Sequence[TokenCredential]" required>
+  A list of credentials for the auxiliary tenants.
+</ParamField>
+
+<ParamField path="*scopes" type="str" required>
+  The OAuth 2.0 scopes to request tokens for. Typically `"https://management.azure.com/.default"`.
+</ParamField>
+
+Tokens are refreshed automatically when they are within 5 minutes of expiry.
+
+Raises `ServiceRequestError` if the request URL does not use HTTPS (unless `enforce_https=False` is passed in the request options).
+
+---
+
+### `AsyncAuxiliaryAuthenticationPolicy`
+
+The async counterpart to `AuxiliaryAuthenticationPolicy`. Same parameters and behavior, but calls `get_token` asynchronously.
+
+---
+
+### `ARMAutoResourceProviderRegistrationPolicy`
+
+Intercepts `409 MissingSubscriptionRegistration` responses and automatically registers the required resource provider, then retries the original request.
+
+This policy is added automatically by `ARMPipelineClient`. You do not need to configure it directly in most cases.
+
+**How it works:**
+
+1. A `409` response with error code `MissingSubscriptionRegistration` is received.
+2. The policy extracts the subscription URL prefix and resource provider name from the error.
+3. It sends a `POST` request to register the provider: `POST /subscriptions/{id}/providers/{rp}/register`.
+4. It polls with `GET /subscriptions/{id}/providers/{rp}` every 10 seconds until `registrationState == "Registered"`.
+5. It regenerates the `x-ms-client-request-id` header and retries the original request.
+
+```python
+from azure.mgmt.core.policies import ARMAutoResourceProviderRegistrationPolicy
+```
+
+---
+
+### `AsyncARMAutoResourceProviderRegistrationPolicy`
+
+The async counterpart to `ARMAutoResourceProviderRegistrationPolicy`.
+
+---
+
+## Common usage pattern
+
+Management SDK clients are generated code that uses `ARMPipelineClient` internally. You interact with them by passing a credential and a subscription ID:
+
+```python
+from azure.identity import DefaultAzureCredential
+from azure.mgmt.resource import ResourceManagementClient
+
+credential = DefaultAzureCredential()
+client = ResourceManagementClient(credential, subscription_id="<subscription-id>")
+
+# List all resource groups
+for group in client.resource_groups.list():
+    print(group.name)
+```
+
+The management client handles constructing the `ARMPipelineClient`, setting the correct base URL and auth scope, and applying all ARM policies automatically.
+
+---
+
+## Polling
+
+Long-running operations (create, update, delete) in management libraries return a `LROPoller` object. Call `.result()` to block until the operation completes, or `.done()` to check its status.
+
+```python
+# Start a long-running operation
+poller = client.virtual_machines.begin_create_or_update(
+    resource_group_name="my-rg",
+    vm_name="my-vm",
+    parameters=vm_params,
+)
+
+# Wait for completion
+vm = poller.result()
+print(vm.provisioning_state)
+```
+
+Polling support is provided by `azure.mgmt.core.polling` and builds on `azure.core`'s `LROPoller` infrastructure.
